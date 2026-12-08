@@ -1,57 +1,24 @@
-# Backlog watch — the human-gated bot
+# Public backlog review
 
-**Purpose:** watch `NousResearch/hermes-agent`'s backlog, run the rig's checks on what changed, and put a receipt-backed digest in front of the human gate. It never writes upstream.
+The scheduled job reads selected issues, pull requests and comments from NousResearch/hermes-agent. This fork's watch and batch issues are public. People can see the referenced thread, author, title, labels, selected comment excerpt, proposed action, account voting, and verification summary. Receipts in the public ledger include the corresponding digests and instrument logs.
 
-## Shape
+## Commands
 
-- **Event/schedule:** GitHub Actions cron (`.github/workflows/backlog-watch.yml`) or a local `no_agent` cron. The watchdog is silent when idle.
-- **Read:** authenticated `gh api` against the upstream repo — tracked issues/PRs plus `tool/memory` and `area/compression` searches.
-- **Diff:** state-file snapshot; only changes print. First run baselines and announces.
-- **Verify:** the rig's instruments run on change — read-restore envelope (portable-instrument-kit `RUN.sh`), WASI case table (enforcement-evidence `xcheck.py`), proto battery. Logs land in `bot/receipts/`. In CI all three run from pinned-ref checkouts; locally they run from the rig's kit clones (`ELEPHANT_READ_RESTORE_KIT` / `ELEPHANT_ENFORCEMENT_KIT` / `KVNLOO_PLUGIN_CORE` override).
-- **Kernel:** `record_digest.py` registers the digest as a computation artifact, adds a decision claim, and exports CEG + decision-ledger receipts to `bot/receipts/`.
-- **Human gate:** a private GitHub issue in this repo, assigned to `@c0wb0yp0tat0`, updated only on changes. No Telegram, no extra dashboard.
-- **Upstream:** read-only. No comments, labels, closes, assignments, or PRs on `NousResearch/hermes-agent`.
+| Entry point | Effect |
+| --- | --- |
+| `python bot/backlog_watch.py --baseline --no-issue --state /tmp/watch.json` | Build a local snapshot. |
+| `python bot/backlog_watch.py --verify-only --receipts-file /tmp/verify.json` | Run the read/restore, WASI and prototype instruments. A missing instrument, failing exit or missing bound log fails verification. |
+| `python bot/backlog_watch.py --state bot/state.json --receipts-file /tmp/verify.json --record --packets` | Scheduled command. Record the digest and process the repository owner's packet decisions on known batch issues. |
+| `python bot/batch_prep.py --numbers 54572 --no-issue` | Prepare a batch locally and record its evidence. |
+| `python bot/backlog_watch.py --approve` | Manual upstream posting path using an explicitly enabled operator credential and an owner-issued approval in the watch inbox. |
+| `python bot/gate_post.py draft.md --repo OWNER/REPO --issue NUMBER` | Measure a draft using one fixed ops revision. An explicit `--post` records the measured publication and its returned GitHub permalink. |
 
-## Usage
+Set `ELEPHANT_REPOSITORY=owner/repo` outside Actions to select a different fork. The owner is derived from that repository. The watch creates or rediscovers its inbox. New forks can already have PR #1, so the inbox number is read from the ledger.
 
-```bash
-# baseline (first run), local state, no issue writes
-python3 bot/backlog_watch.py --baseline --no-issue --state /tmp/backlog-state.json
+## State and verification
 
-# normal local run with rig verification + kernel receipts
-python3 bot/backlog_watch.py --verify --record
+The job restores `bot/state.json`, `bot/batch-state.json`, and `bot/receipts/` from the same ops-state checkout. After a change it commits updated state, logs, exports and reports to the ledger. Each packet confirmation binds the batch, source comment, command position and target. A fresh runner reconciles already posted confirmations from the owner or configured publisher. The scheduled job runs with `LEG_B=0`.
 
-# dispatch the full seat battery (human-approved only)
-python3 bot/backlog_watch.py --dispatch-bench
+Issue search partitions large time ranges. Snapshots report both the number of comments GitHub advertises and the number read. A gap in the event feed triggers a snapshot refresh and leaves a coverage note. A reported reproduction section, an executed reproduction and a delivered release have separate counts. A verified delivery needs the bound reproduction receipt, release tag and matching bytes.
 
-# execute human-approved commands (also runs in CI on every cron tick)
-python3 bot/backlog_watch.py --approve
-```
-
-## Gate commands (consumed idempotently by `--approve`)
-
-- On the watch issue (this repo, issue #1): `/approve <upstream-issue-number> [comment]` — the
-  body after the command is posted upstream only if the command is from the repo owner
-  (`c0wb0yp0tat0`). Consumed comment ids are recorded in `state.json`
-  (`consumed_approval_ids`); re-running never double-posts.
-  **Leg B ownership:** the CI `GITHUB_TOKEN` is scoped to this repo and cannot post to
-  `NousResearch/hermes-agent`; a Leg B command in CI fails loudly with this note. The posting
-  Leg B lives on the rig, running `--approve` with an upstream-scoped fine-grained PAT.
-- On a batch issue (created by `batch_prep.py`, recorded in `bot/batch-state.json`
-  `batches`): `/packet <issue> approve|stack|hold` — the decision lands in
-  `batch-state.json` `processed` with the deciding comment id, and the batch issue gets a
-  confirmation comment. `/packet` commands on unrecorded issues are ignored.
-
-## State and outputs
-
-- State: `~/.hermes/state/backlog-watch.json` locally; in CI, `bot/state.json` is restored/saved with `actions/cache` (unique key per run, prefix restore) so tick-by-tick etag/seen-event updates never hit git. The committed `bot/state.json` is the seed; digests and receipts commit only on change.
-- Digest: `bot/outbox/latest.json` + `latest.md`.
-- Receipts: `bot/receipts/` (instrument logs, kernel CEG/decision exports, and the verification card — 40/8 composition + kernel verdicts + instrument signals).
-- Ledger: `bot/ledger.db` (gitignored; exports are the durable record).
-
-## Verification contract
-
-- First run prints the baseline and creates the human-gate issue (#1).
-- Second run is silent.
-- A forced state change produces exactly one change report; `--replay-events FILE` replays a saved event list through the same path for deterministic tests.
-- Upstream is never written.
+The three instruments use the pinned checkouts in the watch workflow. Locally, point `ELEPHANT_READ_RESTORE_KIT`, `ELEPHANT_ENFORCEMENT_KIT` and `KVNLOO_PLUGIN_CORE` at those checkouts. Raw bytes live under `bot/receipts/logs/<sha256>.log` and run summaries under `bot/receipts/runs/`. The ARK check validates each final exported CEG and decision-ledger file. Dry-run publication measurements use temporary storage.

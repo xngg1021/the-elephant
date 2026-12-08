@@ -507,3 +507,99 @@ def test_tool_registry_constructor_does_not_alias_input():
     tools["patch"]["meta"]["strategy"] = "MUTATED"
     _, snap = reg.snapshot()
     assert snap["patch"]["meta"]["strategy"] == "block_anchor"
+
+
+@pytest.mark.parametrize("make,write_name,read_name", [
+    (lambda: VersionedStore({"v": []}), "write", "read"),
+    (lambda: ToolRegistry({"v": []}), "apply", "snapshot"),
+])
+def test_mutation_results_detach_and_copy_failure_rolls_back(make, write_name, read_name):
+    store = make()
+    write, read = getattr(store, write_name), getattr(store, read_name)
+    retained = {"v": ["saved"]}
+    generation, result = write(0, lambda _: retained)
+    retained["v"].append("caller")
+    result["v"].append("response")
+    assert read() == (generation, {"v": ["saved"]})
+
+    class FailsOnCopy:
+        def __init__(self, remaining):
+            self.remaining = remaining
+
+        def __deepcopy__(self, memo):
+            if not self.remaining:
+                raise ValueError("copy failed")
+            return FailsOnCopy(self.remaining - 1)
+
+    for stage in (0, 1):
+        with pytest.raises(ValueError, match="copy failed"):
+            write(generation, lambda _: {"v": FailsOnCopy(stage)})
+        assert read() == (generation, {"v": ["saved"]})
+
+
+def _hold_governed_writer(tomb_path, doc, entered, release):
+    def write(path, content):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("writer timed out")
+        path.write_text(content)
+    host = Host(write, lambda _: [], authority=Tombstones(tomb_path))
+    write_doc(host, doc, "first", source_ref="summary", source_version=0)
+
+
+def _revoke_in_process(tomb_path, ready, done):
+    authority = Tombstones(tomb_path)
+    ready.set()
+    authority.revoke("source", "retired", "operator")
+    done.set()
+
+
+def test_governed_writes_order_across_processes_and_survive_restart(tmp_path):
+    import multiprocessing as mp
+    context = mp.get_context("spawn")
+    tomb_path, doc = tmp_path / "revocations.jsonl", tmp_path / "note"
+    registry = DerivedRegistry(Tombstones(tomb_path))
+    registry.register("summary", "summary", "source")
+    registry.register("nested", "embedding", "summary")
+    entered, release, ready, done = (context.Event() for _ in range(4))
+    writer = context.Process(target=_hold_governed_writer, args=(tomb_path, doc, entered, release))
+    revoke = context.Process(target=_revoke_in_process, args=(tomb_path, ready, done))
+    writer.start()
+    try:
+        assert entered.wait(8)
+        revoke.start()
+        assert ready.wait(8) and not done.wait(0.08)
+    finally:
+        release.set()
+        writer.join(10)
+        if revoke.pid is not None:
+            revoke.join(10)
+    assert writer.exitcode == revoke.exitcode == 0 and done.is_set()
+    reopened = Tombstones(tomb_path)
+    assert DerivedRegistry(reopened).is_revoked("nested")
+    host = Host(lambda path, text: path.write_text(text), lambda _: [], authority=reopened)
+    for ref, version in [("source", 0), ("summary", 0), ("nested", 0), ("other", 1)]:
+        with pytest.raises(RevokedWrite):
+            write_doc(host, doc, "late", source_ref=ref, source_version=version)
+    assert doc.read_text() == "first"
+    write_doc(host, doc, "independent", source_ref="other", source_version=0)
+    assert doc.read_text() == "independent"
+
+
+def test_line_location_retrieval_preserves_file_and_error_numbers():
+    index = FailureIndex()
+    signatures = [
+        "Errno 2 opening task.py:42 in load",
+        "Errno 2 opening state.py:42 in load",
+        "Errno 3 opening task.py:42 in load",
+        "Errno 2 opening task.py:42 in store",
+    ]
+    for n, signature in enumerate(signatures):
+        index.add(signature, "look up the location", "tester", str(n))
+    for n, s in enumerate(signatures):
+        assert [r["ref"] for r in index.search(s.replace(":42", ":99"))] == [str(n)]
+        assert index.lookup(s)[0]["signature"] == s
+        assert index.lookup(s.replace(":42", ":99")) == []
+    assert index.search("Errno 7 opening task.py:99 in load") == []
+    index.add("production line 12 scheduled for service", "check schedule", "tester", "plant")
+    assert index.search("production line 33 scheduled for service") == []

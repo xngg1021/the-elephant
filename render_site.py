@@ -8,8 +8,7 @@ and the Pages upload artifact is the whitelisted `_site` directory.
 Markdown -> <name>.html. JSON / shell / text -> a preformatted <name>.html.
 Every link inside a rendered page is rewritten to another rendered page —
 never to raw markdown. Subdirectories get an index.html so folder links land
-on a rendered listing too. The ledger root's index.html is the hand-written
-hub (copied verbatim). No external assets, no network, no server.
+on a rendered listing too. Existing index pages are sanitized. Missing indexes are generated. No external assets, no network, no server.
 """
 from __future__ import annotations
 
@@ -146,29 +145,26 @@ def copy_static_html(path: Path, rel: Path, out: Path) -> None:
     target.write_text(page(path.stem, fragment, rel), encoding="utf-8")
 
 
-def render_dir_indexes(ledger: Path, out: Path) -> int:
+def render_dir_indexes(out: Path) -> int:
+    directories = [out, *(path for path in out.rglob("*") if path.is_dir())]
     count = 0
-    dirs = sorted({p for p in ledger.rglob("*") if p.is_dir() and not any(part in SKIP_DIRS for part in p.parts)})
-    for directory in dirs:
-        if directory == ledger:
+    for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        target = directory / "index.html"
+        if target.exists():
             continue
-        rel_dir = directory.relative_to(ledger)
-        target_dir = out / rel_dir
         items = []
         for child in sorted(directory.iterdir()):
-            if child.name == "index.html" or child.name.startswith("."):
+            if child.is_dir() and (child / "index.html").is_file():
+                href, label, kind = f"{quote(child.name)}/index.html", child.name + "/", "folder"
+            elif child.suffix in {".html", ".png"}:
+                href, label, kind = quote(child.name), child.stem, "page" if child.suffix == ".html" else "image"
+            else:
                 continue
-            if child.is_dir():
-                if any(child.rglob("*.html")):
-                    items.append(f'<li><a href="{quote(child.name)}/index.html">{html.escape(child.name)}/</a><span class="kind">folder</span></li>')
-            elif child.suffix == ".html":
-                label = child.stem
-                items.append(f'<li><a href="{quote(child.name)}">{html.escape(label)}</a><span class="kind">page</span></li>')
-            elif child.suffix == ".png":
-                items.append(f'<li><a href="{quote(child.name)}">{html.escape(child.name)}</a><span class="kind">image</span></li>')
-        body = f"<h1>{html.escape(rel_dir.as_posix())}/</h1><ul class=\"dirlist\">" + "".join(items) + "</ul>"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        (target_dir / "index.html").write_text(page(rel_dir.as_posix(), body, rel_dir / "index.html"), encoding="utf-8")
+            items.append(f'<li><a href="{href}">{html.escape(label)}</a><span class="kind">{kind}</span></li>')
+        rel = target.relative_to(out)
+        title = "Ledger index" if directory == out else rel.parent.as_posix()
+        body = f'<h1>{html.escape(title)}</h1><ul class="dirlist">' + "".join(items) + "</ul>"
+        target.write_text(page(title, body, rel), encoding="utf-8")
         count += 1
     return count
 
@@ -182,9 +178,12 @@ def main() -> int:
     out = (args.out or (ROOT / "_site")).resolve()
     if out == ledger or out in ledger.parents:
         raise ValueError("the output directory must not contain the source ledger")
-    if out.exists():
+    if out.exists() and any(out.iterdir()):
+        if not (out / ".elephant-rendered").is_file():
+            raise ValueError("choose an empty output directory or a previously generated Elephant site")
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
+    (out / ".elephant-rendered").touch()
     count = 0
     for path in sorted(ledger.rglob("*")):
         rel = path.relative_to(ledger)
@@ -205,7 +204,7 @@ def main() -> int:
         elif path.suffix == ".html" and not path.with_suffix(".md").exists():
             copy_static_html(path, rel, out)
             count += 1
-    count += render_dir_indexes(ledger, out)
+    count += render_dir_indexes(out)
     print(f"rendered {count} documents into {out} (ledger: {ledger})")
     return 0
 

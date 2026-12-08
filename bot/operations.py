@@ -15,10 +15,8 @@ REQUIRED = ("read-restore", "wasi-case-table", "proto")
 def public_text(value):
     # Numeric character references keep the same text in Markdown tables and
     # prose, including literal delimiters and existing entity-looking strings.
-    return re.sub(r"[\\x00-\\x1f\\x7f]", " ", "".join(
-        c if c.isalnum() or c in " -.,:/()" else f"&#{ord(c)};"
-        for c in str(value or "").replace("\r", " ").replace("\n", " ")
-    ))
+    clean = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(value or ""))
+    return "".join(c if c.isalnum() or c in " -.,:/()" else f"&#{ord(c)};" for c in clean)
 
 
 def comments(run, repo, number):
@@ -32,52 +30,68 @@ def comments(run, repo, number):
         page += 1
 
 
-def search(run, query):
-    """GitHub search exposes at most 1,000 rows per query. Partition crowded time ranges."""
-    def fetch(q, page):
-        cmd = ["gh", "api", "search/issues", "--method", "GET", "-f", f"q={q}",
-               "-f", "per_page=100", "-f", f"page={page}", "-f", "sort=created", "-f", "order=asc"]
-        result = json.loads(run(cmd).stdout)
-        if result.get("incomplete_results"):
-            raise RuntimeError(f"GitHub search incomplete at {q!r}, page {page}; keep the previous cursor")
-        return result
-
-    def interval(q, start, end):
-        first = fetch(q, 1)
-        total = first["total_count"]
-        if total > 1000:
-            if start >= end:
-                raise RuntimeError(f"GitHub search truncated at created:{stamp(start)}; keep the previous cursor")
-            mid = (start + end) // 2
-            return interval(window(start, mid), start, mid) | interval(window(mid + 1, end), mid + 1, end)
-        rows = {x["number"] for x in first["items"]}
-        for page in range(2, (total + 99) // 100 + 1):
-            rows.update(x["number"] for x in fetch(q, page)["items"])
-        if len(rows) != total:
-            raise RuntimeError(f"GitHub search changed while paging {q!r}; retry before advancing the cursor")
-        return rows
-
-    def stamp(t):
-        return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
+def search(run, query, cursor=None):
+    """Resume an interrupted search and partition GitHub's 1,000-result windows."""
+    cursor = cursor if cursor is not None else {}
     match = re.search(r"\screated:>=(\d{4}-\d{2}-\d{2})\b", query)
     lower = int(dt.datetime.fromisoformat(match[1]).replace(tzinfo=dt.timezone.utc).timestamp()) if match else 0
     prefix = query[:match.start()] + query[match.end():] if match else query
 
-    def window(start, end):
-        return f"{prefix} created:{stamp(start)}..{stamp(end)}"
+    def stamp(t):
+        return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    upper = int(dt.datetime.now(dt.timezone.utc).timestamp())
-    return sorted(interval(window(lower, upper), lower, upper))
+    def window(start, end):
+        return {"start": start, "end": end, "page": 1, "read": []}
+
+    if cursor.get("query") != query or cursor.get("complete", True):
+        upper = int(dt.datetime.now(dt.timezone.utc).timestamp())
+        cursor.clear()
+        cursor.update(query=query, through=upper, complete=False, truncated=False,
+                      pending=[window(lower, upper)], numbers=[])
+    while cursor["pending"]:
+        part = cursor["pending"][-1]
+        start, end, page = part["start"], part["end"], part["page"]
+        q = f"{prefix} created:{stamp(start)}..{stamp(end)}"
+        args = ["gh", "api", "search/issues", "--method", "GET", "-f", f"q={q}",
+                "-f", "per_page=100", "-f", f"page={page}", "-f", "sort=created", "-f", "order=asc"]
+        data = json.loads(run(args).stdout)
+        if data.get("incomplete_results"):
+            cursor["truncated"] = True
+            raise RuntimeError(f"GitHub returned incomplete results for {q!r} page {page}")
+        total = data["total_count"]
+        if total > 1000:
+            if start == end:
+                cursor["truncated"] = True
+                raise RuntimeError(f"GitHub search exceeded 1,000 rows in one second at {stamp(start)}")
+            mid = (start + end) // 2
+            cursor["pending"][-1:] = [window(mid + 1, end), window(start, mid)]
+            continue
+        ids = [item["number"] for item in data["items"]]
+        merged = [*part["read"], *ids]
+        if (total != part.get("total", total) or len(set(merged)) != len(merged)
+                or len(ids) != min(100, max(0, total - (page - 1) * 100))):
+            cursor["pending"][-1] = window(start, end)
+            cursor["truncated"] = True
+            raise RuntimeError(f"GitHub search changed while paging {q!r}; interval must restart")
+        if len(merged) < total:
+            part.update(read=merged, total=total, page=page + 1)
+        else:
+            cursor["numbers"].extend(merged)
+            cursor["pending"].pop()
+    numbers = sorted(set(cursor.pop("numbers")))
+    cursor.update(complete=True, truncated=False, result_count=len(numbers))
+    return numbers
 
 
 def validate_instruments(receipts, directory=None):
     for name in REQUIRED:
         r = receipts.get(name, {})
         digest = r.get("log_sha256", "")
-        if r.get("exit") != 0 or not r.get("signal") or not re.fullmatch("[0-9a-f]{64}", digest):
+        if type(r.get("exit")) is not int or r["exit"] != 0 or not r.get("signal") or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError(f"required instrument {name} is missing, unsuccessful or has no log")
         if directory is not None:
             data = (directory / "logs" / (digest + ".log")).read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"{name}: instrument log digest mismatch")
+            if r["signal"].encode() not in [line.strip() for line in data.splitlines()]:
+                raise ValueError(f"{name}: signal absent from instrument log")

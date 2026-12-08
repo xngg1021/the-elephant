@@ -1,14 +1,7 @@
-"""Backlog watch: poll NousResearch/hermes-agent's event stream, diff, write a
-receipt-backed digest, and notify the human gate through a private GitHub issue.
+"""Track upstream backlog changes and publish review digests to the fork.
 
-Read-only upstream. No comments, labels, closes, or assignments are written to
-NousResearch/hermes-agent. The only writes are to this private repo's issue
-tracker (the human inbox) and local state/receipts.
-
-Polling design: one conditional request to the repository events endpoint per
-run (ETag / If-None-Match; 304s are free), plus the two search queries. Item
-details are fetched only for items that actually moved. Webhooks would be the
-real-time answer, but they require an app installed on the upstream repo.
+The scheduled command processes repo-local packets. An owner-approved upstream
+comment requires the separate manual posting path.
 """
 from __future__ import annotations
 
@@ -82,8 +75,8 @@ def gh_json(args: list[str]):
     return json.loads(_run(["gh", "api", *args]).stdout)
 
 
-def search_numbers(query: str) -> list[int]:
-    return operations.search(_run, query)
+def search_numbers(query: str, cursor=None) -> list[int]:
+    return operations.search(_run, query, cursor)
 
 
 def _comments_all(repo: str, number: int) -> list[dict]:
@@ -103,6 +96,7 @@ def snapshot_issue(number: int) -> dict:
         "comments": issue.get("comments", len(comments)),
         "comments_read": len(comments),
         "comments_complete": len(comments) == issue.get("comments", len(comments)),
+        "comment_high_water": last["id"] if last else None,
         "last_comment_id": last["id"] if last else None,
         "last_comment_user": last["user"]["login"] if last else None,
         "last_comment_at": last["created_at"] if last else None,
@@ -173,10 +167,13 @@ def conditional_events(etag: str | None):
             headers[key.lower()] = value.strip()
     events = json.loads(body) if status == 200 and body.strip() else []
     page = 1
-    while status == 200 and len(events) == 100 * page:
+    while status == 200 and 'rel="next"' in headers.get("link", ""):
         page += 1
-        batch = gh_json([f"repos/{UPSTREAM}/events?per_page=100&page={page}"])
-        events.extend(batch)
+        response = _run(["gh", "api", "-i", f"repos/{UPSTREAM}/events?per_page=100&page={page}"])
+        head, _, body = response.stdout.replace("\r\n", "\n").partition("\n\n")
+        headers["link"] = next((v.strip() for k, sep, v in (line.partition(":") for line in head.splitlines())
+                                if sep and k.lower() == "link"), "")
+        events.extend(json.loads(body))
     return status, headers.get("etag"), events
 
 
@@ -498,7 +495,7 @@ def load_committed_approval_ids(receipts_dir: Path) -> set[int]:
     """Derive durable consumed /approve comment IDs from committed receipts.
 
     Reads `approval_comment_id` from `upstream-write-*.json` (including both
-    `posted` and write-ahead `pending` receipts), tolerating malformed files
+    posted and unmarked legacy pending receipts), tolerating malformed files
     with a stderr warning.
     """
     ids: set[int] = set()
@@ -513,6 +510,8 @@ def load_committed_approval_ids(receipts_dir: Path) -> set[int]:
         if not isinstance(data, dict):
             print(f"[receipts] warning: ignoring non-object receipt {path.name}", file=sys.stderr)
             continue
+        if data.get("status") == "pending" and data.get("event_marker"):
+            continue  # Reconcile this marked publication with its destination on the next run.
         cid = data.get("approval_comment_id")
         if isinstance(cid, int) and not isinstance(cid, bool):
             ids.add(cid)
@@ -553,7 +552,7 @@ def scan_approvals(
     consumed: set[int] | None = None,
     receipts_dir: Path | None = None,
 ) -> list[dict]:
-    """Scan the private human-gate issue for approval commands.
+    """Scan the fork's public review issue for approval commands.
 
     Command format (one per comment line; message body on subsequent lines):
       /approve <upstream-issue-number> [comment]
@@ -618,10 +617,35 @@ def packet_receipt_path(batch_issue, comment_id, command_index=None, number=None
     return ROOT / "bot" / "receipts" / f"packet-confirmation-{batch_issue}-{comment_id}{suffix}.json"
 
 
-def packet_confirmation_exists(batch_issue, body):
-    return any(authorized_publisher(c) and c.get("body") == body
-               for c in _comments_all(PRIVATE_REPO, batch_issue))
-
+def packet_confirmation_exists(batch_issue, body, packet=None):
+    comments = _comments_all(PRIVATE_REPO, batch_issue)
+    if any(authorized_publisher(c) and c.get("body") == body for c in comments):
+        return True
+    if packet is None:
+        return False
+    # Earlier versions had an unmarked confirmation and one pending file per comment.
+    # Only reconcile one uniquely attributable confirmation while that decision was current.
+    old_path = packet_receipt_path(batch_issue, packet["comment_id"])
+    if not old_path.is_file():
+        return False
+    legacy_body = body.split("\n\n", 1)[0]
+    old = json.loads(old_path.read_bytes())
+    if (old.get("status") not in {"posted", "pending"} or old.get("batch_issue") != batch_issue
+            or old.get("packet_comment_id") != packet["comment_id"]
+            or old.get("body_sha256") != hashlib.sha256(legacy_body.encode()).hexdigest()):
+        return False
+    def matches(command):
+        return command["number"] == packet["number"] and command["action"] == packet["action"]
+    source = next((c for c in comments if c["id"] == packet["comment_id"]), None)
+    if not source or sum(matches(cmd) for cmd in parse_packet_comments([source])) != 1:
+        raise ValueError(f"legacy packet receipt has ambiguous source {packet['comment_id']}")
+    later = [c["id"] for c in comments if c["id"] > source["id"]
+             and any(matches(cmd) for cmd in parse_packet_comments([c]))]
+    observed = [c for c in comments if c["id"] > source["id"] and (not later or c["id"] < min(later))
+                and authorized_publisher(c) and c.get("body") == legacy_body]
+    if len(observed) > 1:
+        raise ValueError(f"legacy packet receipt has multiple confirmations for {source['id']}")
+    return bool(observed)
 
 def scan_packets(batch_state_path: Path, consumed=None):
     if not batch_state_path.exists():
@@ -667,7 +691,7 @@ def apply_packet(p, batch_state_path, now):
     receipt = dict(p, command_id=key, publisher=publisher(), body_sha256=hashlib.sha256(body.encode()).hexdigest())
     # A runner can lose its entire workspace between the POST and the Git push.
     # The remote marker is checked even when the local pending file is absent.
-    if not packet_confirmation_exists(p["batch_issue"], body):
+    if not packet_confirmation_exists(p["batch_issue"], body, p):
         write_json(path, dict(receipt, status="pending"))
         comment_issue(p["batch_issue"], body)
     write_json(path, dict(receipt, status="posted"))
@@ -722,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--verify-only",
         action="store_true",
-        help="run read-only verification instruments, write receipts JSON to --receipts-file, and exit 0",
+        help="run read-only verification instruments, write receipts JSON to --receipts-file, and fail on missing or unsuccessful instruments",
     )
     ap.add_argument(
         "--receipts-file",
@@ -772,8 +796,15 @@ def main(argv: list[str] | None = None) -> int:
     else:
         queries = [f"{q} created:>={baseline_at}" for q in SEARCHES]
     search_nums = set()
-    for query in queries:
-        search_nums.update(search_numbers(query))
+    old_cursors = state.get("search_cursors", {})
+    cursors = state["search_cursors"] = {q: old_cursors.get(q, {}) for q in queries}
+    try:
+        for query in queries:
+            search_nums.update(search_numbers(query, cursors[query]))
+    except (RuntimeError, ValueError, OSError):
+        state["search_complete"] = False
+        save_state(args.state, state)
+        raise
     scope = set(TRACKED) | watch_numbers | search_nums
     changes: list[dict] = []
 
@@ -793,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
     high_water = state.get("event_high_water")
     gap = bool(status == 200 and high_water and all(str(e["id"]) != high_water for e in events))
     if gap and not baseline:
+        seen.update(str(e["id"]) for e in events)
         # The GitHub Events API has a finite retention horizon. Reconcile the complete
         # tracked snapshot before advancing, and report the lost historical coverage.
         current_items = snapshot(sorted(scope))
@@ -847,6 +879,12 @@ def main(argv: list[str] | None = None) -> int:
         receipts = json.loads(args.receipts_file.read_text(encoding="utf-8"))
     else:
         receipts = {}
+    if (baseline or changes) and (args.verify or args.receipts_file is not None):
+        try:
+            operations.validate_instruments(receipts, ROOT / "bot" / "receipts")
+        except (OSError, ValueError) as err:
+            print(err, file=sys.stderr)
+            return 1
     digest = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "item_count": len(current_items),
@@ -927,8 +965,11 @@ def main(argv: list[str] | None = None) -> int:
                                 continue
                             started_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                             receipt_path = receipts_dir / f"upstream-write-{number}-approval-{a['comment_id']}.json"
+                            event = f"{PRIVATE_REPO}:{state['issue_number']}:{a['comment_id']}:{number}"
+                            marker = f"<!-- elephant:approval:{event} -->"
+                            body += "\n\n" + marker
                             write_json(receipt_path, {
-                                "status": "pending",
+                                "status": "pending", "event_marker": marker,
                                 "upstream": UPSTREAM,
                                 "issue": number,
                                 "action": action,
@@ -937,8 +978,6 @@ def main(argv: list[str] | None = None) -> int:
                                 "started_at": started_at,
                             })
                             try:
-                                event = f"{PRIVATE_REPO}:{state['issue_number']}:{a['comment_id']}:{number}"
-                                body += f"\n\n<!-- elephant:approval:{event} -->"
                                 receipt = posted_approval(number, body) or post_upstream_comment(number, body)
                             except UpstreamCredentialError as exc:
                                 try:
@@ -992,7 +1031,8 @@ def main(argv: list[str] | None = None) -> int:
     state["event_coverage"] = "snapshot reconciled; older events unavailable" if gap else "complete within available window"
     state["search_complete"] = True
     state["search_numbers"] = sorted(search_nums)
-    state["last_digest"] = digest_sha
+    if baseline or changes or not state.get("last_digest"):
+        state["last_digest"] = digest_sha
     save_state(args.state, state)
     return 0
 

@@ -6,7 +6,7 @@ The pipeline (the maintainer's design):
   2. THIS script: prepare a BATCH of conversion packets — for each issue, what
      the fix shape is, whether it maps to a standalone pure-stdlib plugin, and
      whether the 40/8 + kernel stack needs to be applied more thoroughly first.
-  3. The human reviews the batch (private issue / repo page).
+  3. The human reviews the batch (public review issue).
   4. Approved packets go to plugin land; the waiting author gets updated.
 
 No credit is taken: the packet names the issue author and their work. The bot
@@ -214,6 +214,12 @@ def assess(issue: dict, evidence=None) -> dict:
     }
 
 
+def outcome_counts(packets):
+    return (f"Reported reproduction sections: {sum(bool(p.get('repro_section_present')) for p in packets)}. "
+            f"Verified reproductions: {sum(bool(p.get('reproduction_verified')) for p in packets)}. "
+            f"Verified deliveries: {sum(bool(p.get('delivery_verified')) for p in packets)}.")
+
+
 def render_batch(packets: list[dict], generated_at: str) -> str:
     lines = [
         f"# Conversion batch — {generated_at}",
@@ -221,9 +227,7 @@ def render_batch(packets: list[dict], generated_at: str) -> str:
         f"**{len(packets)} packet(s)** prepared for human review. No credit taken: each packet names its author.",
         "",
     ]
-    lines.extend([f"Reported reproduction sections: {sum(bool(p.get('repro_section_present')) for p in packets)}. "
-                  f"Verified reproductions: {sum(bool(p.get('reproduction_verified')) for p in packets)}. "
-                  f"Verified deliveries: {sum(bool(p.get('delivery_verified')) for p in packets)}.", ""])
+    lines.extend([outcome_counts(packets), ""])
     for p in packets:
         lines += [
             f"## #{p['number']} — {operations.public_text(p['title'])}",
@@ -262,6 +266,8 @@ def render_issue_body(packets: list[dict], generated_at: str, batch_rel: str) ->
         "",
         f"**{len(packets)} packet(s)** prepared for human review. Full packet details: "
         f"`{batch_rel}` (this repo).",
+        "",
+        outcome_counts(packets),
         "",
         "| # | issue | type / priority | author | recommendation |",
         "|---|---|---|---|---|",
@@ -315,7 +321,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--numbers", type=int, nargs="*", help="explicit issue numbers (else: tracked + open search scope)")
     ap.add_argument("--out", type=Path, default=BATCHES_DIR)
-    ap.add_argument("--no-issue", action="store_true", help="write the batch file only, no private-issue comment")
+    ap.add_argument("--no-issue", action="store_true", help="write the batch file only, no public review issue")
     args = ap.parse_args()
 
     state = load_state()
@@ -329,7 +335,15 @@ def main() -> int:
             "repo:NousResearch/hermes-agent is:open label:tool/memory",
             "repo:NousResearch/hermes-agent is:open label:area/compression",
         ]:
-            search.update(operations.search(_run, q))
+            try:
+                cursor = state.setdefault("search_cursors", {}).setdefault(q, {})
+                search.update(operations.search(_run, q, cursor))
+            except (RuntimeError, ValueError, OSError):
+                state["search_complete"] = False
+                save_state(state)
+                raise
+        state["search_complete"] = True
+        save_state(state)
         numbers = sorted(set(tracked) | search)
 
     packets = []
@@ -378,7 +392,8 @@ def main() -> int:
         )
         print("[kernel: batch recorded — CEG + decisions + 40/8 card]")
     except subprocess.CalledProcessError as e:
-        print(f"[kernel: record failed ({e.returncode}) — batch file still written]", file=sys.stderr)
+        print(f"[kernel: record failed ({e.returncode}); local batch retained]", file=sys.stderr)
+        return e.returncode or 1
 
     state.setdefault("batches", {})
     if not args.no_issue:

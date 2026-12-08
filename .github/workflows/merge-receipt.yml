@@ -30,5 +30,13 @@ jobs:
       - name: Check final ledger export files
         run: |
           git worktree add --detach "$RUNNER_TEMP/ledger" origin/ops-state
-          pip install -q academic-research-kernel==3.1.0
+          pip install -q academic-research-kernel==3.1.0 pytest Markdown bleach==6.2.0
           python kernel/exports.py "$RUNNER_TEMP/ledger"
+          ELEPHANT_TEST_LEDGER="$RUNNER_TEMP/ledger" python -m pytest -q kernel/test_ledger.py
+      - name: Replay the pinned upstream historical ledger
+        env:
+          HISTORICAL_LEDGER: 280c30e7878eff3d4ad6a206398b0538242b403d
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/c0wb0yp0tat0/the-elephant.git "$HISTORICAL_LEDGER"
+          sh kernel/run.sh --history "$HISTORICAL_LEDGER" "$RUNNER_TEMP/historical"
+          python kernel/exports.py "$RUNNER_TEMP/historical"

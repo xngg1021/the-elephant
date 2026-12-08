@@ -70,7 +70,7 @@ def _setup_offline_main(
     monkeypatch.setattr(bw, "REPORTS_DIR", repo_root / "bot" / "reports")
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
-    monkeypatch.setattr(bw, "search_numbers", lambda q: [])
+    monkeypatch.setattr(bw, "search_numbers", lambda q, cursor=None: [])
     monkeypatch.setattr(bw, "conditional_events", lambda etag: (304, etag, []))
 
     gate_cmts = gate_comments or []
@@ -624,6 +624,14 @@ def test_write_ahead_preserved_on_ambiguous_failure_blocks_blind_replay(monkeypa
     state["consumed_approval_ids"] = []
     env["state_path"].write_text(json.dumps(state), encoding="utf-8")
 
+    # The ambiguous request reached GitHub. Recover its actual permalink through the
+    # authenticated marker even if local consumption state was lost.
+    landed = "Ambiguous timeout body\n\n" + json.loads(wal_path.read_text())["event_marker"]
+    existing = bw._comments_all
+    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: [
+        {"id": 667, "html_url": "https://github.com/example/project/issues/1#issuecomment-667",
+         "created_at": "2026-01-01", "user": {"login": bw.OWNER}, "body": landed}
+    ] if repo == bw.UPSTREAM else existing(repo, number))
     rc = bw.main(["--state", str(env["state_path"]), "--out", str(env["root"] / "bot" / "outbox"), "--approve", "--no-issue"])
     assert rc == 0
     assert calls["count"] == 1
@@ -814,6 +822,8 @@ def test_verify_only_and_receipts_file_round_trip(monkeypatch, tmp_path):
         },
     )
 
+    import shutil
+    shutil.copytree(logs, env["receipts_dir"] / "logs", dirs_exist_ok=True)
     rc_watch = bw.main([
         "--state", str(env["state_path"]),
         "--out", str(env["root"] / "bot" / "outbox"),

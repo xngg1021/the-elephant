@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(ROOT))
 from kernel.exports import validate_pair
+
 try:
     from . import operations
 except ImportError:
@@ -33,7 +34,7 @@ def record(work) -> int:
     if len(sys.argv) != 3:
         print("usage: record_digest.py <digest.json> <receipts-dir>", file=sys.stderr)
         return 2
-    digest_path = Path(sys.argv[1])
+    digest_path = Path(sys.argv[1]).resolve()
     receipts_dir = Path(sys.argv[2])
     receipts_dir.mkdir(parents=True, exist_ok=True)
     digest = json.loads(digest_path.read_text(encoding="utf-8"))
@@ -78,8 +79,6 @@ def record(work) -> int:
 
     # The composition table lives on ops-state (run-record.md), not main:
     # this digest's integrity is its own artifact + kernel receipts, no prose.
-    fired = None
-    run_record_sha = None
 
     instruments = digest.get("receipts", {})
     instruments_bad = any(r.get("exit") != 0 for r in instruments.values())
@@ -87,7 +86,7 @@ def record(work) -> int:
     card = {
         "digest_sha256": sha,
         "run_record": None,
-        "run_record_sha256": run_record_sha,
+        "run_record_sha256": None,
         "mechanisms": {"fired": None, "required": 40,
                 "note": "composition table lives on ops-state; this card records digest + kernel integrity only"},
         "kernel": {

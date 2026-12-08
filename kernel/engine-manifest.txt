@@ -1,4 +1,5 @@
 # Exact engine tree. Pin every entry except the manifest and receipts.json.
+.github/main-rules.json
 .github/workflows/backlog-watch.yml
 .github/workflows/merge-receipt.yml
 .github/workflows/pin-check.yml
@@ -14,6 +15,7 @@ bot/decisions.py
 bot/gate_post.py
 bot/operations.py
 bot/record_digest.py
+bot/test_audit_recovery.py
 bot/test_bot_gate.py
 conversions/54572-fuzzy-guard/__init__.py
 conversions/54572-fuzzy-guard/fuzzy_guard_core.py
@@ -29,6 +31,7 @@ kernel/merge_receipt.py
 kernel/probes.py
 kernel/receipts.json
 kernel/run.sh
+kernel/test_ledger.py
 proto/README.md
 proto/bench_index.py
 proto/fams/__init__.py

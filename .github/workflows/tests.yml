@@ -28,7 +28,7 @@ jobs:
           python-version: '3.12'
       - name: Run the suite (proto + conversions + bot)
         run: |
-          pip install -q pytest pyyaml ruamel.yaml
+          pip install -q pytest pyyaml ruamel.yaml Markdown bleach==6.2.0
           KVNLOO_PLUGIN_CORE="$GITHUB_WORKSPACE/hermes-memory-chain/memory-chain" \
             HERMES_AGENT_ROOT="$GITHUB_WORKSPACE/hermes-agent" \
             python3 -m pytest proto conversions/54572-fuzzy-guard bot -q --no-header -p no:cacheprovider

@@ -20,12 +20,13 @@ def fts5_phrase_query(signature: str) -> str:
     return " AND ".join('"' + t.replace('"', '""') + '"' for t in tokens)
 
 
+_TRACE_CONTEXT = re.compile(r"\b(?:[A-Za-z_]*Error|[A-Za-z_]*Exception|Traceback|Errno)\b|\b[\w.]+\.py\b")
 _STACK_LINE = re.compile(r"(?i)\bline\s+\d+\b|(?<=\.py):\d+(?=[:\s,]|$)")
 
 
 def stack_signature(text: str) -> str | None:
     """Only remove diagnostic line locations. Preserve error numbers and file/function identity."""
-    return _STACK_LINE.sub("<line>", text) if _STACK_LINE.search(text) else None
+    return _STACK_LINE.sub("<line>", text) if _TRACE_CONTEXT.search(text) and _STACK_LINE.search(text) else None
 
 
 class FailureIndex:
