@@ -77,6 +77,8 @@ def _setup_offline_main(
     batch_cmts = batch_comments or {}
 
     def fake_comments_all(repo: str, number: int) -> list[dict]:
+        if repo == bw.UPSTREAM:
+            return []
         assert repo == bw.PRIVATE_REPO
         if number == 1:
             return list(gate_cmts)
@@ -84,6 +86,7 @@ def _setup_offline_main(
 
     monkeypatch.setattr(bw, "_comments_all", fake_comments_all)
 
+    monkeypatch.setenv("ELEPHANT_CONFIRMATION_AUTHOR", bw.OWNER)
     posted_private: list[tuple[int, str]] = []
     monkeypatch.setattr(bw, "comment_issue", lambda num, body: posted_private.append((num, body)))
 
@@ -415,7 +418,7 @@ def test_packet_decision_writes_canonical_status(monkeypatch, tmp_path):
     assert bst["processed"]["54572"]["packet_comment_id"] == 99
     assert bst["processed"]["54572"]["packet_comment_ids"] == [99]
     assert env["posted_private"] == [
-        (9, "✅ `/packet 54572 approve` — recorded (status: **approved**).")
+        (9, f"✅ `/packet 54572 approve` — recorded (status: **approved**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:99:0:54572 -->")
     ]
 
 
@@ -505,7 +508,7 @@ def test_main_approve_skips_leg_b_under_repo_only_env_and_runs_packet_and_saves_
     assert 301 in saved.get("consumed_packet_ids", [])
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "stack"
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 stack` — recorded (status: **stack**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 stack` — recorded (status: **stack**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:301:0:54572 -->")]
 
 
 def test_main_approve_403_credential_error_cleans_wal_runs_packet_and_saves_state(
@@ -551,7 +554,7 @@ def test_main_approve_403_credential_error_cleans_wal_runs_packet_and_saves_stat
     assert saved.get("consumed_packet_ids") == [302]
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "hold"
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 hold` — recorded (status: **hold**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 hold` — recorded (status: **hold**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:302:0:54572 -->")]
 
 
 def test_write_ahead_written_before_post_and_updated_on_success(monkeypatch, tmp_path):
@@ -721,7 +724,7 @@ def test_packets_flag_runs_only_repo_local_gate_with_zero_upstream_path(monkeypa
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "approved"
     assert bst["processed"]["54572"]["packet_comment_ids"] == [902]
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 approve` — recorded (status: **approved**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 approve` — recorded (status: **approved**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:902:0:54572 -->")]
 
 
 def test_deleted_state_json_packets_replay_emits_zero_duplicate_comments(monkeypatch, tmp_path):
@@ -774,6 +777,14 @@ def test_verify_only_and_receipts_file_round_trip(monkeypatch, tmp_path):
         "wasi-case-table": {"exit": 0, "signal": "RESULT 7/7"},
         "proto": {"exit": 0, "signal": "25 passed"},
     }
+    import hashlib
+    monkeypatch.setattr(bw, "ROOT", tmp_path)
+    logs = tmp_path / "bot" / "receipts" / "logs"
+    logs.mkdir(parents=True)
+    for record in expected_receipts.values():
+        raw = record["signal"].encode()
+        record["log_sha256"] = hashlib.sha256(raw).hexdigest()
+        (logs / (record["log_sha256"] + ".log")).write_bytes(raw)
     monkeypatch.setattr(bw, "verify", lambda: expected_receipts)
     monkeypatch.setattr(
         bw, "conditional_events", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("events API must not run in --verify-only"))
@@ -866,8 +877,9 @@ def test_backlog_watch_workflow_hardening():
     if yaml is not None:
         doc = yaml.safe_load(text)
         assert doc["permissions"] == {}
-        assert list(doc["jobs"].keys()) == ["verify", "watch"]
+        assert list(doc["jobs"].keys()) == ["verify", "watch", "publish"]
         assert doc["jobs"]["verify"]["permissions"] == {"contents": "read"}
+        assert doc["jobs"]["publish"]["uses"] == "./.github/workflows/site.yml"
         assert doc["jobs"]["watch"]["needs"] == "verify"
         assert doc["jobs"]["watch"]["permissions"] == {"contents": "write", "issues": "write"}
 

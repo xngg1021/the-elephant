@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
-import html
 import json
 import os
 import re
@@ -317,12 +316,16 @@ def publisher():
         "github-actions[bot]" if os.environ.get("GITHUB_ACTIONS") == "true" else OWNER)
 
 
+def authorized_publisher(comment):
+    return comment.get("user", {}).get("login") in {OWNER, "github-actions[bot]", publisher()}
+
+
 def find_watch_issue():
     page = 1
     while True:
         issues = gh_json([f"repos/{PRIVATE_REPO}/issues?state=open&per_page=100&page={page}"])
         for issue in issues:
-            if ("pull_request" not in issue and issue.get("user", {}).get("login") == publisher()
+            if ("pull_request" not in issue and authorized_publisher(issue)
                     and "<!-- elephant:watch-inbox -->" in (issue.get("body") or "")):
                 return issue["number"]
         if len(issues) < 100:
@@ -332,7 +335,7 @@ def find_watch_issue():
 
 def notification_seen(number, marker):
     issue = gh_json([f"repos/{PRIVATE_REPO}/issues/{number}"])
-    return any(c.get("user", {}).get("login") == publisher() and marker in (c.get("body") or "")
+    return any(authorized_publisher(c) and marker in (c.get("body") or "")
                for c in [issue, *_comments_all(PRIVATE_REPO, number)])
 
 
@@ -616,7 +619,7 @@ def packet_receipt_path(batch_issue, comment_id, command_index=None, number=None
 
 
 def packet_confirmation_exists(batch_issue, body):
-    return any(c.get("user", {}).get("login") == publisher() and c.get("body") == body
+    return any(authorized_publisher(c) and c.get("body") == body
                for c in _comments_all(PRIVATE_REPO, batch_issue))
 
 
@@ -635,8 +638,19 @@ def scan_packets(batch_state_path: Path, consumed=None):
                 legacy = set(record.get("legacy_packet_comment_ids",
                                         record.get("packet_comment_ids", [])))
                 legacy.add(record.get("packet_comment_id") if "packet_command_ids" not in record else None)
-                if key in record.get("packet_command_ids", []) or p["comment_id"] in legacy:
+                if key in record.get("packet_command_ids", []):
                     continue
+                if p["comment_id"] in legacy:
+                    same_target = [i for i, cmd in enumerate(commands) if cmd["number"] == p["number"]]
+                    if len(same_target) == 1:
+                        continue
+                    old_status = normalize_packet_status(record.get("status"))
+                    last_known = next((i for i in same_target if PACKET_ACTION_TO_STATUS[commands[i]["action"]].value
+                                       == old_status), None)
+                    if record.get("packet_comment_id") != p["comment_id"] or last_known is None:
+                        raise ValueError(f"ambiguous historical commands on batch {batch}, comment {p['comment_id']}")
+                    if ordinal <= last_known:
+                        continue
                 if len(commands) == 1 and p["comment_id"] in (consumed or ()):
                     continue
                 packets.append(p)
@@ -669,6 +683,13 @@ def apply_packet(p, batch_state_path, now):
                    packet_comment_id=p["comment_id"], packet_command_index=p["command_index"])
     row["packet_comment_ids"] = sorted(old | {p["comment_id"]})
     write_json(batch_state_path, bst)
+
+
+def posted_approval(number, body):
+    for c in _comments_all(UPSTREAM, number):
+        if c.get("body") == body and authorized_publisher(c):
+            return {"id": c["id"], "url": c["html_url"], "created_at": c["created_at"]}
+    return None
 
 
 def post_upstream_comment(number: int, body: str) -> dict:
@@ -788,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             info = event_info(event)
             if info and info.get("number") in scope:
-                touched[info["number"]] = info
+                touched.setdefault(info["number"], dict(info, event_id=event["id"]))
         for event in events:
             seen.add(event["id"])
 
@@ -847,7 +868,8 @@ def main(argv: list[str] | None = None) -> int:
                 check=True, timeout=300,
             )
         notification_id = hashlib.sha256(json.dumps(
-            [PRIVATE_REPO, baseline, current_items, sorted(str(e["id"]) for e in events if e["id"] not in set(state.get("seen_event_ids", [])))],
+            [PRIVATE_REPO, baseline, current_items if baseline else
+             [(c, current_items.get(str(c["number"]), {}).get("updated_at")) for c in changes]],
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         marker = f"<!-- elephant:watch:{notification_id} -->"
         body = render_markdown(digest) + "\n" + marker
@@ -855,10 +877,12 @@ def main(argv: list[str] | None = None) -> int:
         report_path = write_report(digest, body)  # Leg A: report lands in the repo
         if not args.no_issue:
             if state.get("issue_number") is None:
-                state["issue_number"] = find_watch_issue() or create_issue(body + "\n<!-- elephant:watch-inbox -->")
-                number = state["issue_number"]
-                if not notification_seen(number, marker):
+                number = find_watch_issue()
+                if number is None:
+                    number = create_issue(body + "\n<!-- elephant:watch-inbox -->")
+                elif not notification_seen(number, marker):
                     comment_issue(number, body)
+                state["issue_number"] = number
                 state["last_posted_digest_sha"] = digest_sha
             elif state.get("last_posted_digest_sha") != digest_sha:
                 if not notification_seen(state["issue_number"], marker):
@@ -913,7 +937,9 @@ def main(argv: list[str] | None = None) -> int:
                                 "started_at": started_at,
                             })
                             try:
-                                receipt = post_upstream_comment(number, body)
+                                event = f"{PRIVATE_REPO}:{state['issue_number']}:{a['comment_id']}:{number}"
+                                body += f"\n\n<!-- elephant:approval:{event} -->"
+                                receipt = posted_approval(number, body) or post_upstream_comment(number, body)
                             except UpstreamCredentialError as exc:
                                 try:
                                     receipt_path.unlink(missing_ok=True)

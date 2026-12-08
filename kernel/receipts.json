@@ -1,6 +1,6 @@
 {
   "algorithm": "sha256",
-  "generated_at": "2026-12-08T02:22:16Z",
+  "generated_at": "2026-12-08T02:28:55Z",
   "files": {
     ".github/workflows/backlog-watch.yml": "7c060a35e667370525e91c88177177150034c6a24ca2d9b6223b87b982f72bc2",
     ".github/workflows/merge-receipt.yml": "b8acb7d05975ada258db7e20a7d2b35e901eba2a25dc9ed97d4903789436d058",
@@ -11,13 +11,13 @@
     "LICENSE": "5ad725ef75c1c555a9679e08054ead2162bcf94316a95792f9a06df8a89f1a23",
     "README.md": "c134d7733825e158949934b2b6a506987275363c3ab98ba951b0c7c877bf7bc1",
     "bot/README.md": "8ac439c6f0c9a0aaf898731e778ab29924fbeb399ac0a417959353ceddafebde",
-    "bot/backlog_watch.py": "a532628e63fc2d3f3ecbd070895ac90a4b8a0e86ae74814780449ff63cca128e",
+    "bot/backlog_watch.py": "d0ce3e5b3a45d881a58515beea6b1ecfde6ce5cea068f8b4358ea245fb583ced",
     "bot/batch_prep.py": "7993299b84b5ad443ba1240e11d4404c3d99e066c4d0417814403688e312bf0e",
     "bot/decisions.py": "0246d70b1866ce32e018bcc41be6abaecfd62821ca2bec9d7e96c2fde8ce4b63",
     "bot/gate_post.py": "73015262688052ae48c265e6822909e1449de34b08cb82273d5fd701da8123c3",
-    "bot/operations.py": "b6210b16e214c5b6e11999b5d0847d274a6594facda83f9b1596f6531f6bc8cf",
+    "bot/operations.py": "658219e4f7e8946af38919f06d48d19890090a7c6f5647fd9451cdfe56b3c262",
     "bot/record_digest.py": "a9e85860fcbc231c3d11d1e2f474dd6f7d07fee3cc07e4237344ed064fcb9739",
-    "bot/test_bot_gate.py": "1892c0938444998a777b32581e067052068fa2394163fca678be71a584c760f4",
+    "bot/test_bot_gate.py": "032561f1a995c36b2ddea983e90f47e5b642db21575f9b18af7c36ac8e009c58",
     "conversions/54572-fuzzy-guard/__init__.py": "d82f9062592a47f73b34ad89981d2b313d4730adfa3304dbd9ae7e97f07ab2b7",
     "conversions/54572-fuzzy-guard/fuzzy_guard_core.py": "4820dbcf87ea1923105987c5b91202fe89df8c2d29208d9c99d79b04ec5f2fe0",
     "conversions/54572-fuzzy-guard/hermes_adapter.py": "165055501e2f69354dcf5769fe0de8d9f5ab1982cc3c299672aa7ba641ca7999",
@@ -42,6 +42,6 @@
     "proto/fams/retrieval.py": "fb4c984f7a688af03705883fbb9f1a9601c9986b57eac7297b925a46dc309a05",
     "proto/test_proto.py": "7b85dd6e98970fffa72c79ff661caf4a3a08a7e449d8d6ff37d5b4864e9acfa9",
     "pytest.ini": "ca4b82760538130959a0fbe25c21fc5d28cd46fb7a63b1209def6d19e2b40a62",
-    "render_site.py": "12d9d9c00ff5c5f9a03efd4906f1af44deadc26e620069b641ba7f771eb64ad7"
+    "render_site.py": "e439278ebdc1745246e34eb24cae8a7c7b40f6f7312909222f3b05b0378e204f"
   }
 }

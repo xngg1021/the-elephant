@@ -71,10 +71,8 @@ def nav_for(rel: Path) -> str:
     return "<nav>" + "".join([
         link("index.html", "Home"),
         link("NAVIGATION.html", "Map"),
-        link("ANSWER.html", "Answer"),
-        link("PLAN.html", "Plan"),
-        link("run-record.html", "Run record"),
-        link("kernel/receipts.json.html", "Receipts"),
+        link("archive/supersessions.json.html", "Export history"),
+        link("conversions/54572-fuzzy-guard/PACKET.html", "Conversion 54572"),
     ]) + "</nav>"
 
 
