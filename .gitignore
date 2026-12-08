@@ -23,7 +23,6 @@ kernel/*-evidence.json.html
 enforcement-evidence/
 portable-instrument-kit/
 hermes-memory-chain/
-<<<<<<< HEAD
 
 # local kernel ledger outputs (regenerated, never public; receipts.json is the tracked pin)
 kernel/elephant-ceg.json
@@ -52,6 +51,4 @@ bot/receipts/
 bot/reports/
 bot/batches/
 _site/
-=======
 hermes-agent/
->>>>>>> 3246861 (fuzzy-guard (54572): real Hermes pre_tool_call preflight, strict relative imports, pinned-host CI)

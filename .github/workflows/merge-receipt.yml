@@ -1,0 +1,47 @@
+name: Merge receipts
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  merge-receipt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify merged behavior and withdrawn-fix controls
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          MERGE: ${{ github.sha }}
+        run: |
+          python kernel/merge_receipt.py --base "$BASE" --candidate "$CANDIDATE" --merge "$MERGE" --out "$RUNNER_TEMP/receipt"
+          python kernel/merge_receipt.py --verify --out "$RUNNER_TEMP/receipt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merge-receipt-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 90
+      - name: Check final ledger export files
+        run: |
+          ledger=$(git rev-parse origin/ops-state)
+          echo "Validating ops-state at $ledger"
+          git worktree add --detach "$RUNNER_TEMP/ledger" "$ledger"
+          pip install -q academic-research-kernel==3.1.0 pytest Markdown bleach==6.2.0
+          python kernel/exports.py "$RUNNER_TEMP/ledger"
+          ELEPHANT_TEST_LEDGER="$RUNNER_TEMP/ledger" python -m pytest -q kernel/test_ledger.py
+      - name: Replay the pinned upstream historical ledger
+        env:
+          HISTORICAL_LEDGER: 280c30e7878eff3d4ad6a206398b0538242b403d
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/c0wb0yp0tat0/the-elephant.git "$HISTORICAL_LEDGER"
+          if ! sh kernel/run.sh --history "$HISTORICAL_LEDGER" "$RUNNER_TEMP/historical" > "$RUNNER_TEMP/historical.log" 2>&1; then
+            tail -n 30 "$RUNNER_TEMP/historical.log"
+            exit 1
+          fi
+          python kernel/exports.py "$RUNNER_TEMP/historical"

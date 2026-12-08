@@ -1,11 +1,11 @@
-"""Append-only tombstones with origin authority (probe)."""
+"""Durable source revocations and the write boundary shared by host adapters."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
-import threading
+import os
 from pathlib import Path
-
-_LOCK = threading.Lock()
+import sqlite3
 
 
 class RevokedWrite(Exception):
@@ -16,39 +16,67 @@ class Tombstones:
     def __init__(self, path: Path):
         self.path = Path(path)
 
-    def revoke(self, ref: str, reason: str, origin: str) -> dict:
-        row = {"ref": ref, "reason": reason, "origin": origin}
-        with _LOCK:
-            # A newline-less torn tail must not swallow the new revocation:
-            # ensure the file ends with a line break before appending.
-            if self.path.exists():
-                tail = self.path.read_bytes()
-                if tail and not tail.endswith(b"\n"):
-                    with self.path.open("ab") as fh:
-                        fh.write(b"\n")
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, sort_keys=True) + "\n")
-        return row
+    @contextmanager
+    def transaction(self):
+        # All participating processes lock the same database, including while a
+        # host is performing its atomic replace. Process death releases the lock.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(str(self.path) + ".sqlite3", timeout=30, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS derived "
+                       "(ref TEXT PRIMARY KEY, parent TEXT NOT NULL, payload TEXT NOT NULL, swept INTEGER NOT NULL)")
+            yield db
+            db.commit()
+        finally:
+            db.close()
 
     def rows(self) -> list[dict]:
         if not self.path.exists():
             return []
-        out = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        rows = []
+        for line in self.path.read_bytes().splitlines():
             try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                # A truncated/corrupt tail line must not brick every prior
-                # revocation: skip the bad line, keep the rest.
+                value = json.loads(line)
+            except (ValueError, UnicodeError):
                 continue
-        return out
+            if isinstance(value, dict) and isinstance(value.get("ref"), str):
+                rows.append(value)
+        return rows
+
+    def revoke(self, ref: str, reason: str, origin: str) -> dict:
+        row = {"ref": ref, "reason": reason, "origin": origin}
+        with self.transaction(), self.path.open("a+b") as stream:
+            if stream.tell():
+                stream.seek(-1, os.SEEK_END)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")
+            stream.write((json.dumps(row, sort_keys=True) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        return row
+
+    def revoked_in(self, db, ref):
+        ancestors = db.execute(
+            "WITH RECURSIVE ancestors(ref) AS (SELECT ? UNION SELECT d.parent FROM derived d "
+            "JOIN ancestors a ON d.ref=a.ref) SELECT a.ref, COALESCE(d.swept, 0) FROM ancestors a "
+            "LEFT JOIN derived d ON d.ref=a.ref", (ref,)
+        ).fetchall()
+        tombs = {row["ref"] for row in self.rows()}
+        return any(swept or name in tombs for name, swept in ancestors)
 
     def is_revoked(self, ref: str) -> bool:
-        return any(row["ref"] == ref for row in self.rows())
+        with self.transaction() as db:
+            return self.revoked_in(db, ref)
+
+    @contextmanager
+    def writable(self, ref: str, version: int):
+        # A source starts at authority revision zero. Revocation is terminal.
+        with self.transaction() as db:
+            if not ref or version != 0 or self.revoked_in(db, ref):
+                raise RevokedWrite(f"{ref} has stale or revoked write authority")
+            yield
 
     def assert_writable(self, ref: str) -> None:
-        if self.is_revoked(ref):
-            raise RevokedWrite(f"{ref} is tombstoned; writes refused, reads still allowed")
+        with self.writable(ref, 0):
+            pass

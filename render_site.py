@@ -8,8 +8,7 @@ and the Pages upload artifact is the whitelisted `_site` directory.
 Markdown -> <name>.html. JSON / shell / text -> a preformatted <name>.html.
 Every link inside a rendered page is rewritten to another rendered page —
 never to raw markdown. Subdirectories get an index.html so folder links land
-on a rendered listing too. The ledger root's index.html is the hand-written
-hub (copied verbatim). No external assets, no network, no server.
+on a rendered listing too. Existing index pages are sanitized. Missing indexes are generated. No external assets, no network, no server.
 """
 from __future__ import annotations
 
@@ -21,6 +20,8 @@ import re
 import shutil
 
 import markdown
+import bleach
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".github",
@@ -69,10 +70,8 @@ def nav_for(rel: Path) -> str:
     return "<nav>" + "".join([
         link("index.html", "Home"),
         link("NAVIGATION.html", "Map"),
-        link("ANSWER.html", "Answer"),
-        link("PLAN.html", "Plan"),
-        link("run-record.html", "Run record"),
-        link("kernel/receipts.json.html", "Receipts"),
+        link("archive/supersessions.json.html", "Export history"),
+        link("conversions/54572-fuzzy-guard/PACKET.html", "Conversion 54572"),
     ]) + "</nav>"
 
 
@@ -111,13 +110,21 @@ def rewrite_links(body: str) -> str:
     return re.sub(r'href="([^"]+)"', fix, body)
 
 
+def safe_fragment(body):
+    return bleach.clean(body, tags=set(bleach.sanitizer.ALLOWED_TAGS) | {
+        "p", "pre", "code", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+        "table", "thead", "tbody", "th", "td", "tr", "hr", "br", "img", "del",
+    }, attributes={"a": ["href", "title"], "img": ["src", "alt", "title"]},
+        protocols={"https", "http", "mailto"}, strip=True)
+
+
 def render_markdown(path: Path, rel: Path, out: Path) -> None:
     text = path.read_text(encoding="utf-8")
     # No whole-doc pre-escape: sources are repo-trusted, and pre-escaping
     # double-escapes fenced code and breaks '>' blockquotes. Untrusted
     # upstream fields are escaped at the source (backlog_watch.render_markdown).
     body = markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists"])
-    body = rewrite_links(body)
+    body = safe_fragment(rewrite_links(body))
     target = out / rel.with_suffix(".html")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(page(title_for(text, path.stem), body, rel), encoding="utf-8")
@@ -132,35 +139,32 @@ def render_text(path: Path, rel: Path, out: Path) -> None:
 
 
 def copy_static_html(path: Path, rel: Path, out: Path) -> None:
-    """Pre-rendered twins and the hand-written hub pass through verbatim."""
     target = out / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(path.read_bytes())
+    fragment = safe_fragment(path.read_text(encoding="utf-8"))
+    target.write_text(page(path.stem, fragment, rel), encoding="utf-8")
 
 
-def render_dir_indexes(ledger: Path, out: Path) -> int:
+def render_dir_indexes(out: Path) -> int:
+    directories = [out, *(path for path in out.rglob("*") if path.is_dir())]
     count = 0
-    dirs = sorted({p for p in ledger.rglob("*") if p.is_dir() and not any(part in SKIP_DIRS for part in p.parts)})
-    for directory in dirs:
-        if directory == ledger:
+    for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        target = directory / "index.html"
+        if target.exists():
             continue
-        rel_dir = directory.relative_to(ledger)
-        target_dir = out / rel_dir
         items = []
         for child in sorted(directory.iterdir()):
-            if child.name == "index.html" or child.name.startswith("."):
+            if child.is_dir() and (child / "index.html").is_file():
+                href, label, kind = f"{quote(child.name)}/index.html", child.name + "/", "folder"
+            elif child.suffix in {".html", ".png"}:
+                href, label, kind = quote(child.name), child.stem, "page" if child.suffix == ".html" else "image"
+            else:
                 continue
-            if child.is_dir():
-                if any(child.rglob("*.html")):
-                    items.append(f'<li><a href="{child.name}/index.html">{child.name}/</a><span class="kind">folder</span></li>')
-            elif child.suffix == ".html":
-                label = child.stem
-                items.append(f'<li><a href="{child.name}">{label}</a><span class="kind">page</span></li>')
-            elif child.suffix == ".png":
-                items.append(f'<li><a href="{child.name}">{child.name}</a><span class="kind">image</span></li>')
-        body = f"<h1>{html.escape(rel_dir.as_posix())}/</h1><ul class=\"dirlist\">" + "".join(items) + "</ul>"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        (target_dir / "index.html").write_text(page(rel_dir.as_posix(), body, rel_dir / "index.html"), encoding="utf-8")
+            items.append(f'<li><a href="{href}">{html.escape(label)}</a><span class="kind">{kind}</span></li>')
+        rel = target.relative_to(out)
+        title = "Ledger index" if directory == out else rel.parent.as_posix()
+        body = f'<h1>{html.escape(title)}</h1><ul class="dirlist">' + "".join(items) + "</ul>"
+        target.write_text(page(title, body, rel), encoding="utf-8")
         count += 1
     return count
 
@@ -172,13 +176,20 @@ def main() -> int:
     args = ap.parse_args()
     ledger = (args.ledger or ROOT).resolve()
     out = (args.out or (ROOT / "_site")).resolve()
-    if out.exists():
+    if out == ledger or out in ledger.parents:
+        raise ValueError("the output directory must not contain the source ledger")
+    if out.exists() and any(out.iterdir()):
+        if not (out / ".elephant-rendered").is_file():
+            raise ValueError("choose an empty output directory or a previously generated Elephant site")
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
+    (out / ".elephant-rendered").touch()
     count = 0
     for path in sorted(ledger.rglob("*")):
         rel = path.relative_to(ledger)
-        if any(part in SKIP_DIRS for part in path.parts) or rel.as_posix() in SKIP_FILES or not path.is_file():
+        if path.is_symlink() or out in path.parents or not path.resolve().is_relative_to(ledger):
+            continue
+        if any(part in SKIP_DIRS for part in rel.parts) or rel.as_posix() in SKIP_FILES or not path.is_file():
             continue
         if path.suffix == ".md":
             render_markdown(path, rel, out)
@@ -186,10 +197,14 @@ def main() -> int:
         elif path.suffix in TEXT_EXTS:
             render_text(path, rel, out)
             count += 1
-        elif path.suffix == ".html":
+        elif path.suffix == ".png":
+            target = out / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        elif path.suffix == ".html" and not path.with_suffix(".md").exists():
             copy_static_html(path, rel, out)
             count += 1
-    count += render_dir_indexes(ledger, out)
+    count += render_dir_indexes(out)
     print(f"rendered {count} documents into {out} (ledger: {ledger})")
     return 0
 

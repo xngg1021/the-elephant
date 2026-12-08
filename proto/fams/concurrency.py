@@ -58,9 +58,11 @@ class VersionedStore:
                 raise StaleGeneration(
                     f"expected generation {expected_generation}, store is at {self._generation}"
                 )
-            self._data = mutator(copy.deepcopy(self._data))
+            stored = copy.deepcopy(mutator(copy.deepcopy(self._data)))
+            snapshot = copy.deepcopy(stored)
+            self._data = stored
             self._generation += 1
-            return (self._generation, copy.deepcopy(self._data))
+            return (self._generation, snapshot)
 
 
 class ToolRegistry:
@@ -87,9 +89,11 @@ class ToolRegistry:
                     f"toolset changed mid-turn (expected generation {expected_generation}, "
                     f"now {self._generation}); referenced tools may be phantom"
                 )
-            self._tools = mutator(copy.deepcopy(self._tools))
+            stored = copy.deepcopy(mutator(copy.deepcopy(self._tools)))
+            snapshot = copy.deepcopy(stored)
+            self._tools = stored
             self._generation += 1
-            return (self._generation, copy.deepcopy(self._tools))
+            return (self._generation, snapshot)
 
     def register(self, name, tool):
         """Out-of-band change (simulates the toolset shifting mid-turn)."""

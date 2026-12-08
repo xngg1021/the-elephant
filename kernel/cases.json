@@ -1,0 +1,22 @@
+{
+  "comment-pages": {
+    "finding": "P2-08",
+    "source": "bot/operations.py"
+  },
+  "detached-write": {
+    "finding": "P2-04",
+    "source": "proto/fams/concurrency.py"
+  },
+  "reported-evidence": {
+    "finding": "P3-04",
+    "source": "bot/batch_prep.py"
+  },
+  "required-instruments": {
+    "finding": "P2-01",
+    "source": "bot/backlog_watch.py"
+  },
+  "stack-line": {
+    "finding": "P3-01",
+    "source": "proto/fams/index.py"
+  }
+}

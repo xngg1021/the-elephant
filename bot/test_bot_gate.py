@@ -70,13 +70,15 @@ def _setup_offline_main(
     monkeypatch.setattr(bw, "REPORTS_DIR", repo_root / "bot" / "reports")
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
-    monkeypatch.setattr(bw, "search_numbers", lambda q: [])
+    monkeypatch.setattr(bw, "search_numbers", lambda q, cursor=None: [])
     monkeypatch.setattr(bw, "conditional_events", lambda etag: (304, etag, []))
 
     gate_cmts = gate_comments or []
     batch_cmts = batch_comments or {}
 
     def fake_comments_all(repo: str, number: int) -> list[dict]:
+        if repo == bw.UPSTREAM:
+            return []
         assert repo == bw.PRIVATE_REPO
         if number == 1:
             return list(gate_cmts)
@@ -84,6 +86,7 @@ def _setup_offline_main(
 
     monkeypatch.setattr(bw, "_comments_all", fake_comments_all)
 
+    monkeypatch.setenv("ELEPHANT_CONFIRMATION_AUTHOR", bw.OWNER)
     posted_private: list[tuple[int, str]] = []
     monkeypatch.setattr(bw, "comment_issue", lambda num, body: posted_private.append((num, body)))
 
@@ -98,9 +101,9 @@ def _setup_offline_main(
 
 def test_packet_parse_owner_only_valid_actions():
     comments = _cmts(
-        (1, "c0wb0yp0tat0", "/packet 54572 approve\n/packet 72269 stack"),
+        (1, bw.OWNER, "/packet 54572 approve\n/packet 72269 stack"),
         (2, "someone-else", "/packet 116673 approve"),
-        (3, "c0wb0yp0tat0", "/packet nope approve\n/packet 9999 bogus\nplain text"),
+        (3, bw.OWNER, "/packet nope approve\n/packet 9999 bogus\nplain text"),
     )
     out = bw.parse_packet_comments(comments)
     assert out == [
@@ -112,9 +115,9 @@ def test_packet_parse_owner_only_valid_actions():
 def test_packet_scan_consumed_ids_filtered(monkeypatch, tmp_path):
     st = tmp_path / "batch-state.json"
     st.write_text(json.dumps({"batches": {"9": {"packets": [54572]}}}), encoding="utf-8")
-    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((77, "c0wb0yp0tat0", "/packet 54572 approve")))
+    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((77, bw.OWNER, "/packet 54572 approve")))
     assert bw.scan_packets(st, set()) == [
-        {"number": 54572, "action": "approve", "comment_id": 77, "batch_issue": 9}
+        {"number": 54572, "action": "approve", "comment_id": 77, "batch_issue": 9, "command_index": 0}
     ]
     assert bw.scan_packets(st, {77}) == []
 
@@ -122,7 +125,7 @@ def test_packet_scan_consumed_ids_filtered(monkeypatch, tmp_path):
 
 def test_packet_crash_after_post_does_not_duplicate(monkeypatch, tmp_path):
     """Post landed but the process died before the durable write: no second post."""
-    comments = {9: _cmts((911, "c0wb0yp0tat0", "/packet 54572 approve"))}
+    comments = {9: _cmts((911, bw.OWNER, "/packet 54572 approve"))}
     batch_state = {"batches": {"9": {"packets": [54572]}}, "processed": {}}
     env = _setup_offline_main(monkeypatch, tmp_path,
                               batch_comments=comments, batch_state=batch_state)
@@ -139,7 +142,7 @@ def test_packet_crash_after_post_does_not_duplicate(monkeypatch, tmp_path):
     assert len(env["posted_private"]) == 1
     # The confirmation comment now exists upstream; the retry must observe it
     # and promote (pending receipt -> posted) instead of re-posting.
-    comments[9].append({"id": 1000, "user": {"login": "c0wb0yp0tat0"},
+    comments[9].append({"id": 1000, "user": {"login": bw.OWNER},
                         "body": env["posted_private"][0][1]})
     assert _run_main(args) == 0
     assert len(env["posted_private"]) == 1, "confirmation duplicated after crash"
@@ -150,15 +153,15 @@ def test_packet_crash_after_post_does_not_duplicate(monkeypatch, tmp_path):
 def test_packet_older_verb_does_not_replay_over_newer(monkeypatch, tmp_path):
     """Append-only consumed ids: a cache miss must not re-emit /approve over /hold."""
     comments = {9: _cmts(
-        (900, "c0wb0yp0tat0", "/packet 54572 approve"),
-        (901, "c0wb0yp0tat0", "/packet 54572 hold"),
+        (900, bw.OWNER, "/packet 54572 approve"),
+        (901, bw.OWNER, "/packet 54572 hold"),
     )}
     batch_state = {"batches": {"9": {"packets": [54572]}},
                    "processed": {"54572": {"packet_comment_id": 901,
                                            "packet_comment_ids": [900, 901],
                                            "status": "hold",
                                            "decided_at": "2026-12-07T00:00:00Z",
-                                           "decided_by": "c0wb0yp0tat0"}}}
+                                           "decided_by": bw.OWNER}}}
     env = _setup_offline_main(monkeypatch, tmp_path,
                               batch_comments=comments, batch_state=batch_state,
                               state_data={"consumed_packet_ids": []})
@@ -172,7 +175,7 @@ def test_packet_older_verb_does_not_replay_over_newer(monkeypatch, tmp_path):
 
 
 def test_packet_append_only_ids_recorded(monkeypatch, tmp_path):
-    comments = {9: _cmts((910, "c0wb0yp0tat0", "/packet 54572 approve"))}
+    comments = {9: _cmts((910, bw.OWNER, "/packet 54572 approve"))}
     batch_state = {"batches": {"9": {"packets": [54572]}}, "processed": {}}
     env = _setup_offline_main(monkeypatch, tmp_path,
                               batch_comments=comments, batch_state=batch_state)
@@ -193,7 +196,7 @@ def test_packet_append_only_ids_recorded(monkeypatch, tmp_path):
 def test_packet_scan_ignores_unrecorded_issues(monkeypatch, tmp_path):
     st = tmp_path / "batch-state.json"
     st.write_text(json.dumps({"batches": {}}), encoding="utf-8")
-    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((77, "c0wb0yp0tat0", "/packet 54572 approve")))
+    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((77, bw.OWNER, "/packet 54572 approve")))
     assert bw.scan_packets(st, set()) == []
 
 
@@ -201,8 +204,8 @@ def test_approval_scan_consumed_filter(monkeypatch):
     monkeypatch.setattr(
         bw, "_comments_all",
         lambda repo, number: _cmts(
-            (11, "c0wb0yp0tat0", "/approve 141876\nfirst body"),
-            (12, "c0wb0yp0tat0", "/approve 54572\nsome comment body"),
+            (11, bw.OWNER, "/approve 141876\nfirst body"),
+            (12, bw.OWNER, "/approve 54572\nsome comment body"),
         ),
     )
     out = bw.scan_approvals(1, {11})
@@ -238,13 +241,13 @@ def test_fenced_code_quotes_and_inline_backticks_never_parse_as_commands(monkeyp
     # A comment quoting /approve or /packet inside fenced blocks, blockquotes,
     # or inline backticks must never be consumed.
     comments = _cmts(
-        (55, "c0wb0yp0tat0", "Example:\n```\n/approve 141876\n/packet 54572 approve\n```\nNothing here."),
-        (56, "c0wb0yp0tat0", "Tilde fence:\n~~~\n/approve 141876 comment\n/packet 54572 stack\n~~~\nDone."),
-        (57, "c0wb0yp0tat0", "Unclosed fence:\n```markdown\n/approve 141876\n/packet 54572 hold"),
-        (58, "c0wb0yp0tat0", "> /approve 141876\n>> /packet 54572 approve\n  > /approve 54572 comment"),
+        (55, bw.OWNER, "Example:\n```\n/approve 141876\n/packet 54572 approve\n```\nNothing here."),
+        (56, bw.OWNER, "Tilde fence:\n~~~\n/approve 141876 comment\n/packet 54572 stack\n~~~\nDone."),
+        (57, bw.OWNER, "Unclosed fence:\n```markdown\n/approve 141876\n/packet 54572 hold"),
+        (58, bw.OWNER, "> /approve 141876\n>> /packet 54572 approve\n  > /approve 54572 comment"),
         (
             59,
-            "c0wb0yp0tat0",
+            bw.OWNER,
             "\n".join([
                 "`/approve 123`",
                 "`/packet 123 approve`",
@@ -262,7 +265,7 @@ def test_fenced_code_quotes_and_inline_backticks_never_parse_as_commands(monkeyp
 
 def test_parser_rejects_trailing_junk_prefix_collisions_and_invalid_numbers(monkeypatch):
     bad_comments = _cmts(
-        (60, "c0wb0yp0tat0", "\n".join([
+        (60, bw.OWNER, "\n".join([
             "/packets 54572 approve",
             "/packet 123 approve extra",
             "/packet 54572 approve extra",
@@ -404,7 +407,7 @@ def test_packet_decision_writes_canonical_status(monkeypatch, tmp_path):
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        batch_comments={9: _cmts((99, "c0wb0yp0tat0", "/packet 54572 approve"))},
+        batch_comments={9: _cmts((99, bw.OWNER, "/packet 54572 approve"))},
         batch_state={"batches": {"9": {"packets": [54572]}}, "processed": {}},
     )
     monkeypatch.setenv("LEG_B", "0")
@@ -415,7 +418,7 @@ def test_packet_decision_writes_canonical_status(monkeypatch, tmp_path):
     assert bst["processed"]["54572"]["packet_comment_id"] == 99
     assert bst["processed"]["54572"]["packet_comment_ids"] == [99]
     assert env["posted_private"] == [
-        (9, "✅ `/packet 54572 approve` — recorded (status: **approved**).")
+        (9, f"✅ `/packet 54572 approve` — recorded (status: **approved**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:99:0:54572 -->")
     ]
 
 
@@ -485,8 +488,8 @@ def test_main_approve_skips_leg_b_under_repo_only_env_and_runs_packet_and_saves_
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        gate_comments=_cmts((201, "c0wb0yp0tat0", "/approve 54572\nUpstream note")),
-        batch_comments={9: _cmts((301, "c0wb0yp0tat0", "/packet 54572 stack"))},
+        gate_comments=_cmts((201, bw.OWNER, "/approve 54572\nUpstream note")),
+        batch_comments={9: _cmts((301, bw.OWNER, "/packet 54572 stack"))},
         batch_state={"batches": {"9": {"packets": [54572]}}, "processed": {}},
     )
 
@@ -505,7 +508,7 @@ def test_main_approve_skips_leg_b_under_repo_only_env_and_runs_packet_and_saves_
     assert 301 in saved.get("consumed_packet_ids", [])
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "stack"
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 stack` — recorded (status: **stack**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 stack` — recorded (status: **stack**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:301:0:54572 -->")]
 
 
 def test_main_approve_403_credential_error_cleans_wal_runs_packet_and_saves_state(
@@ -517,10 +520,10 @@ def test_main_approve_403_credential_error_cleans_wal_runs_packet_and_saves_stat
         monkeypatch,
         tmp_path,
         gate_comments=_cmts(
-            (201, "c0wb0yp0tat0", "/approve 141876\nFirst note"),
-            (202, "c0wb0yp0tat0", "/approve 72269\nSecond note"),
+            (201, bw.OWNER, "/approve 141876\nFirst note"),
+            (202, bw.OWNER, "/approve 72269\nSecond note"),
         ),
-        batch_comments={9: _cmts((302, "c0wb0yp0tat0", "/packet 54572 hold"))},
+        batch_comments={9: _cmts((302, bw.OWNER, "/packet 54572 hold"))},
         batch_state={"batches": {"9": {"packets": [54572]}}, "processed": {}},
     )
 
@@ -551,7 +554,7 @@ def test_main_approve_403_credential_error_cleans_wal_runs_packet_and_saves_stat
     assert saved.get("consumed_packet_ids") == [302]
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "hold"
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 hold` — recorded (status: **hold**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 hold` — recorded (status: **hold**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:302:0:54572 -->")]
 
 
 def test_write_ahead_written_before_post_and_updated_on_success(monkeypatch, tmp_path):
@@ -560,7 +563,7 @@ def test_write_ahead_written_before_post_and_updated_on_success(monkeypatch, tmp
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        gate_comments=_cmts((401, "c0wb0yp0tat0", "/approve 54572 comment\nVerified fix:\n```py\npass\n```")),
+        gate_comments=_cmts((401, bw.OWNER, "/approve 54572 comment\nVerified fix:\n```py\npass\n```")),
     )
 
     wal_path = env["receipts_dir"] / "upstream-write-54572-approval-401.json"
@@ -597,7 +600,7 @@ def test_write_ahead_preserved_on_ambiguous_failure_blocks_blind_replay(monkeypa
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        gate_comments=_cmts((501, "c0wb0yp0tat0", "/approve 54572\nAmbiguous timeout body")),
+        gate_comments=_cmts((501, bw.OWNER, "/approve 54572\nAmbiguous timeout body")),
     )
 
     calls = {"count": 0}
@@ -621,6 +624,14 @@ def test_write_ahead_preserved_on_ambiguous_failure_blocks_blind_replay(monkeypa
     state["consumed_approval_ids"] = []
     env["state_path"].write_text(json.dumps(state), encoding="utf-8")
 
+    # The ambiguous request reached GitHub. Recover its actual permalink through the
+    # authenticated marker even if local consumption state was lost.
+    landed = "Ambiguous timeout body\n\n" + json.loads(wal_path.read_text())["event_marker"]
+    existing = bw._comments_all
+    monkeypatch.setattr(bw, "_comments_all", lambda repo, number: [
+        {"id": 667, "html_url": "https://github.com/example/project/issues/1#issuecomment-667",
+         "created_at": "2026-01-01", "user": {"login": bw.OWNER}, "body": landed}
+    ] if repo == bw.UPSTREAM else existing(repo, number))
     rc = bw.main(["--state", str(env["state_path"]), "--out", str(env["root"] / "bot" / "outbox"), "--approve", "--no-issue"])
     assert rc == 0
     assert calls["count"] == 1
@@ -633,13 +644,13 @@ def test_durable_idempotency_on_evicted_state_for_approvals_and_packets(monkeypa
         monkeypatch,
         tmp_path,
         gate_comments=_cmts(
-            (601, "c0wb0yp0tat0", "/approve 54572\nAlready posted"),
-            (602, "c0wb0yp0tat0", "/approve 72269\nAlready pending"),
+            (601, bw.OWNER, "/approve 54572\nAlready posted"),
+            (602, bw.OWNER, "/approve 72269\nAlready pending"),
         ),
         batch_comments={
             9: _cmts(
-                (701, "c0wb0yp0tat0", "/packet 54572 approve"),
-                (702, "c0wb0yp0tat0", "/packet 54572 stack"),
+                (701, bw.OWNER, "/packet 54572 approve"),
+                (702, bw.OWNER, "/packet 54572 stack"),
             )
         },
         batch_state={
@@ -680,8 +691,8 @@ def test_packet_override_preserves_history_and_multi_command_comment(monkeypatch
         tmp_path,
         batch_comments={
             9: _cmts(
-                (801, "c0wb0yp0tat0", "/packet 54572 hold\n/packet 72269 stack"),
-                (802, "c0wb0yp0tat0", "/packet 54572 approve"),
+                (801, bw.OWNER, "/packet 54572 hold\n/packet 72269 stack"),
+                (802, bw.OWNER, "/packet 54572 approve"),
             )
         },
         batch_state={"batches": {"9": {"packets": [54572, 72269]}}, "processed": {}},
@@ -704,8 +715,8 @@ def test_packets_flag_runs_only_repo_local_gate_with_zero_upstream_path(monkeypa
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        gate_comments=_cmts((901, "c0wb0yp0tat0", "/approve 141876\nMust not be touched by --packets")),
-        batch_comments={9: _cmts((902, "c0wb0yp0tat0", "/packet 54572 approve"))},
+        gate_comments=_cmts((901, bw.OWNER, "/approve 141876\nMust not be touched by --packets")),
+        batch_comments={9: _cmts((902, bw.OWNER, "/packet 54572 approve"))},
         batch_state={"batches": {"9": {"packets": [54572]}}, "processed": {}},
     )
 
@@ -721,7 +732,7 @@ def test_packets_flag_runs_only_repo_local_gate_with_zero_upstream_path(monkeypa
     bst = json.loads(env["batch_state_path"].read_text(encoding="utf-8"))
     assert bst["processed"]["54572"]["status"] == "approved"
     assert bst["processed"]["54572"]["packet_comment_ids"] == [902]
-    assert env["posted_private"] == [(9, "✅ `/packet 54572 approve` — recorded (status: **approved**).")]
+    assert env["posted_private"] == [(9, f"✅ `/packet 54572 approve` — recorded (status: **approved**).\n\n<!-- elephant:packet:{bw.PRIVATE_REPO}:9:902:0:54572 -->")]
 
 
 def test_deleted_state_json_packets_replay_emits_zero_duplicate_comments(monkeypatch, tmp_path):
@@ -729,7 +740,7 @@ def test_deleted_state_json_packets_replay_emits_zero_duplicate_comments(monkeyp
     env = _setup_offline_main(
         monkeypatch,
         tmp_path,
-        batch_comments={9: _cmts((910, "c0wb0yp0tat0", "/packet 54572 approve"))},
+        batch_comments={9: _cmts((910, bw.OWNER, "/packet 54572 approve"))},
         batch_state={"batches": {"9": {"packets": [54572]}}, "processed": {}},
     )
     monkeypatch.setattr(
@@ -774,6 +785,14 @@ def test_verify_only_and_receipts_file_round_trip(monkeypatch, tmp_path):
         "wasi-case-table": {"exit": 0, "signal": "RESULT 7/7"},
         "proto": {"exit": 0, "signal": "25 passed"},
     }
+    import hashlib
+    monkeypatch.setattr(bw, "ROOT", tmp_path)
+    logs = tmp_path / "bot" / "receipts" / "logs"
+    logs.mkdir(parents=True)
+    for record in expected_receipts.values():
+        raw = record["signal"].encode()
+        record["log_sha256"] = hashlib.sha256(raw).hexdigest()
+        (logs / (record["log_sha256"] + ".log")).write_bytes(raw)
     monkeypatch.setattr(bw, "verify", lambda: expected_receipts)
     monkeypatch.setattr(
         bw, "conditional_events", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("events API must not run in --verify-only"))
@@ -803,6 +822,8 @@ def test_verify_only_and_receipts_file_round_trip(monkeypatch, tmp_path):
         },
     )
 
+    import shutil
+    shutil.copytree(logs, env["receipts_dir"] / "logs", dirs_exist_ok=True)
     rc_watch = bw.main([
         "--state", str(env["state_path"]),
         "--out", str(env["root"] / "bot" / "outbox"),
@@ -866,15 +887,16 @@ def test_backlog_watch_workflow_hardening():
     if yaml is not None:
         doc = yaml.safe_load(text)
         assert doc["permissions"] == {}
-        assert list(doc["jobs"].keys()) == ["verify", "watch"]
+        assert list(doc["jobs"].keys()) == ["verify", "watch", "publish"]
         assert doc["jobs"]["verify"]["permissions"] == {"contents": "read"}
+        assert doc["jobs"]["publish"]["uses"] == "./.github/workflows/site.yml"
         assert doc["jobs"]["watch"]["needs"] == "verify"
         assert doc["jobs"]["watch"]["permissions"] == {"contents": "write", "issues": "write"}
 
 
 def test_packet_failed_confirmation_is_retried(monkeypatch, tmp_path):
     """A confirmation that never posted MUST be retried (write-after-confirm, F4)."""
-    comments = {9: _cmts((910, "c0wb0yp0tat0", "/packet 54572 approve"))}
+    comments = {9: _cmts((910, bw.OWNER, "/packet 54572 approve"))}
     batch_state = {"batches": {"9": {"packets": [54572]}}, "processed": {}}
     env = _setup_offline_main(monkeypatch, tmp_path,
                               batch_comments=comments, batch_state=batch_state)
