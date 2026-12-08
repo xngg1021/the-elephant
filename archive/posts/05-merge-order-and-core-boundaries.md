@@ -1,0 +1,6 @@
+Thank you both for the thoughtful updates and the measured receipts.
+
+- **Merge sequence (`#7 -> #8 -> #9`)**: Fully agreed on landing `#7` first as the clean three-ref foundation, then rebasing `#8` (`#54572` real-host preflight + CI) onto it, and trimming `#9` down to the non-overlapping hardening delta (`bot/decisions.py`, read-only vs. write job split, and strict command parsing). I just posted the full line-linked code review directly on [#7](https://github.com/c0wb0yp0tat0/the-elephant/pull/7#pullrequestreview-6227553544) so all branch-level fixes stay anchored in one diff.
+- **Two quick answers to the architecture questions above**:
+  1. **Optional `L5` collaboration/view surface**: Yes—sitting strictly above `ops-state` and kernel receipts with **zero write path downward** and **zero execution authority over peer payloads** (typed read-only artifacts + presence only) preserves strict lower-triangularity cleanly.
+  2. **Minimal upstream `NousResearch/hermes-agent` seams**: Keeping the core ask strictly to bounded read safety (`#141876`) plus a minimal `pre_tool_call` veto/preflight contract (and namespace plugin-loader parity) while proving failure-memory, peer envelopes, and heavier surfaces outside core as standalone packages is the highest-leverage cut.

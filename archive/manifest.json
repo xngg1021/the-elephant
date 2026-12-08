@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "snapshot_date": "2026-12-08",
+  "upstream": "c0wb0yp0tat0/the-elephant",
+  "fork": "xngg1021/the-elephant",
+  "branch": "discussion-archive",
+  "author": "xngg1021",
+  "upstream_refs": {
+    "main": "620096c91cb821d846157eac24e32e581a198713",
+    "ops-state": "280c30e7878eff3d4ad6a206398b0538242b403d",
+    "assets/issue-3-audit-20261207": "caa73bef8fad74af9eb1204a00d62044342ab6c5"
+  },
+  "scope": "Public issue bodies, issue and PR conversation comments, submitted PR reviews, inline PR comments and Git commit comments in the upstream Elephant repository. The files contain the latest visible body of each matching post at capture. Times are UTC.",
+  "post_counts": {
+    "issue_bodies": 1,
+    "issue_comments": 4,
+    "pull_request_reviews": 1
+  },
+  "posts": [
+    {
+      "kind": "issue",
+      "thread_number": 3,
+      "github_id": 6834527394,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3",
+      "published_at": "2026-12-06T23:26:52Z",
+      "github_updated_at": "2026-12-08T00:58:55Z",
+      "source_title": "Day-0 baseline review: self-sanitization, kernel gates, watchdog wiring, and FAMS/fuzzy-guard edge cases",
+      "topic": "Day-0 baseline and engineering checklist",
+      "file": "archive/posts/01-day-0-checklist.md",
+      "encoding": "UTF-8",
+      "bytes": 13253,
+      "sha256": "494f385db24566eb372a96f553819906e6d56a3b155ea4374eb236b00e32ea14",
+      "git_blob_sha": "fa46441c54a3f702632044a7aff271ceb6cbc90a"
+    },
+    {
+      "kind": "issue-comment",
+      "thread_number": 3,
+      "github_id": 7471833673,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7471833673",
+      "published_at": "2026-12-07T04:31:33Z",
+      "github_updated_at": "2026-12-07T04:50:53Z",
+      "topic": "Day-1 engineering audit and cross-host design",
+      "file": "archive/posts/02-day-1-design-audit.md",
+      "encoding": "UTF-8",
+      "bytes": 28180,
+      "sha256": "cd96ee646cfb6a2bd845a5c5bbc059e09954584365643ccb555bb3b09ee6a860",
+      "git_blob_sha": "326bf07978f830aab647602e970a82a05163e4b6"
+    },
+    {
+      "kind": "issue-comment",
+      "thread_number": 3,
+      "github_id": 7472595173,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7472595173",
+      "published_at": "2026-12-07T05:18:18Z",
+      "github_updated_at": "2026-12-07T05:18:18Z",
+      "topic": "Asynchronous collaboration across time zones",
+      "file": "archive/posts/03-asynchronous-collaboration.md",
+      "encoding": "UTF-8",
+      "bytes": 1325,
+      "sha256": "36ee549b6d2484469cf92672a5bc54dd2facdd10011578410a0a3254250f45bf",
+      "git_blob_sha": "2a9bb8d52b562681c684cd4c04711c9aa6b306fc"
+    },
+    {
+      "kind": "pull-request-review",
+      "thread_number": 7,
+      "github_id": 6227553544,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/pull/7#pullrequestreview-6227553544",
+      "published_at": "2026-12-07T18:47:43Z",
+      "review_state": "CHANGES_REQUESTED",
+      "reviewed_commit": "17e380e605a779662e848c9fc4938c5441e9ae59",
+      "topic": "PR #7 review: six merge blockers and four follow-ups",
+      "file": "archive/posts/04-pr-7-review.md",
+      "encoding": "UTF-8",
+      "bytes": 15677,
+      "sha256": "604c0c6920dfb61e8d496a59bdb3cc3f00d82884a2d49ed73a9c5c0ff92ea6ee",
+      "git_blob_sha": "6be246d44a7901ac28442b25bcf33142bba813b3"
+    },
+    {
+      "kind": "issue-comment",
+      "thread_number": 3,
+      "github_id": 7492587232,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7492587232",
+      "published_at": "2026-12-07T18:47:46Z",
+      "github_updated_at": "2026-12-07T18:47:46Z",
+      "topic": "Merge order, optional L5 and minimal upstream hooks",
+      "file": "archive/posts/05-merge-order-and-core-boundaries.md",
+      "encoding": "UTF-8",
+      "bytes": 1285,
+      "sha256": "58cac41f86e79963144bd34a97f5de35cd04587ee8d81f66b0b2c94376b55d3d",
+      "git_blob_sha": "17f603caf990b2aa8d07e38b736ba919a4fdaba6"
+    },
+    {
+      "kind": "issue-comment",
+      "thread_number": 3,
+      "github_id": 7495245516,
+      "author": "xngg1021",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7495245516",
+      "published_at": "2026-12-07T20:31:31Z",
+      "github_updated_at": "2026-12-07T20:31:31Z",
+      "topic": "External hotfixes and a live longitudinal benchmark",
+      "file": "archive/posts/06-verified-hotfix-roadmap.md",
+      "encoding": "UTF-8",
+      "bytes": 12673,
+      "sha256": "4869259e716ba65d09f5b403aef7df9cdaa63e58c283cf3715999eb0176ded3d",
+      "git_blob_sha": "f190dab4b5706f436e853ef1a48b5d448338229e"
+    }
+  ],
+  "figure_commits": [
+    {
+      "sha": "3b609d86b878fb153ce7adbd6b5db56ca5606c66",
+      "author": "xngg1021",
+      "authored_at": "2026-12-07T04:30:29Z",
+      "message": "docs(audit): add Issue #3 Day-1 DSM, Occam's Razor & 3-plane architecture figures",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/commit/3b609d86b878fb153ce7adbd6b5db56ca5606c66"
+    },
+    {
+      "sha": "caa73bef8fad74af9eb1204a00d62044342ab6c5",
+      "author": "xngg1021",
+      "authored_at": "2026-12-07T04:41:06Z",
+      "message": "docs(audit): update Fig 2 to 2026-12 frontier open-source agent lineup (8/8 MCP + PreToolUse)",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/commit/caa73bef8fad74af9eb1204a00d62044342ab6c5"
+    }
+  ],
+  "figures": [
+    {
+      "figure": "Figure 1",
+      "version": "linked from Day-1 comment",
+      "source_author": "xngg1021",
+      "source_commit": "caa73bef8fad74af9eb1204a00d62044342ab6c5",
+      "source_path": "fig1-dsm-and-razor.png",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/blob/caa73bef8fad74af9eb1204a00d62044342ab6c5/fig1-dsm-and-razor.png",
+      "referenced_by": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7471833673",
+      "file": "archive/figures/fig1-dsm-and-razor.png",
+      "bytes": 306378,
+      "sha256": "017e4f81c3e99c3d5a7a43e46502e9119453320a4f64b86bb5ee47145d30168d",
+      "git_blob_sha": "8953721fc11ca75f44d068df49f41bba004c6ce4"
+    },
+    {
+      "figure": "Figure 2",
+      "version": "linked from Day-1 comment",
+      "source_author": "xngg1021",
+      "source_commit": "caa73bef8fad74af9eb1204a00d62044342ab6c5",
+      "source_path": "fig2-triangular-flywheel-and-forkbench.png",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/blob/caa73bef8fad74af9eb1204a00d62044342ab6c5/fig2-triangular-flywheel-and-forkbench.png",
+      "referenced_by": "https://github.com/c0wb0yp0tat0/the-elephant/issues/3#issuecomment-7471833673",
+      "file": "archive/figures/fig2-triangular-flywheel-and-forkbench.png",
+      "bytes": 348981,
+      "sha256": "e25e755702b147907d5453259af159751146ba50067c7837cf30b1361b17610e",
+      "git_blob_sha": "d42fe5f34225a5ea13d8cfcaae90021000d3ceb2"
+    },
+    {
+      "figure": "Figure 2 (first published version)",
+      "version": "superseded by the figure linked from the Day-1 comment",
+      "source_author": "xngg1021",
+      "source_commit": "3b609d86b878fb153ce7adbd6b5db56ca5606c66",
+      "source_path": "fig2-triangular-flywheel-and-forkbench.png",
+      "source_url": "https://github.com/c0wb0yp0tat0/the-elephant/blob/3b609d86b878fb153ce7adbd6b5db56ca5606c66/fig2-triangular-flywheel-and-forkbench.png",
+      "file": "archive/figures/history/fig2-triangular-flywheel-and-forkbench.png",
+      "bytes": 341680,
+      "sha256": "1c08485de5b8390aba53f4562fc6325a4d955eef6dc7158b7c6b793231b83e33",
+      "git_blob_sha": "df15667e6e07aef3d37596c5a7e40e6907f05289",
+      "revised_in": "caa73bef8fad74af9eb1204a00d62044342ab6c5"
+    }
+  ]
+}

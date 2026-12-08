@@ -1,0 +1,7 @@
+@c0wb0yp0tat0 @kvnloo — noting the timezone math here before stepping away on my side as well.
+
+I am based in East Asia (`UTC+8`), `13` hours ahead of `EST` (`UTC-5`), so normal daytime working hours (`09:00–18:00` local) have zero overlap (`09:00–18:00 UTC+8` is `20:00–05:00 EST`, and vice versa). Looking back at our actual thread timestamps over the past few days, we only crossed paths in two narrow edge windows: either when I stayed up to `02:00–03:00` / `07:30 UTC+8` on late-night sprints for other projects and work (`13:00–14:00` / `18:30 EST`), or just now when `23:30–00:10 EST` briefly grazed `12:30–13:10 UTC+8`.
+
+Under a normal schedule, our shared daytime window is negligible, so I will politely pass on joining a live sync session. If your schedules line up with each other, please feel free to pilot the room first and keep GitHub PRs, commits, and batch receipts as our async handoff layer.
+
+I will also need some dedicated time to read through the four workspace repositories (`hermes-meetings`, `ripple`, `z0live`, `limitless`) and study what each piece does. As for the latest commits and `PR #7`, I have been running nonstop across multiple commitments over the past several days, so I will inspect the code changes and post a proper review later once I have recovered some bandwidth.
