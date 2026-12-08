@@ -29,7 +29,9 @@ jobs:
           retention-days: 90
       - name: Check final ledger export files
         run: |
-          git worktree add --detach "$RUNNER_TEMP/ledger" origin/ops-state
+          ledger=$(git rev-parse origin/ops-state)
+          echo "Validating ops-state at $ledger"
+          git worktree add --detach "$RUNNER_TEMP/ledger" "$ledger"
           pip install -q academic-research-kernel==3.1.0 pytest Markdown bleach==6.2.0
           python kernel/exports.py "$RUNNER_TEMP/ledger"
           ELEPHANT_TEST_LEDGER="$RUNNER_TEMP/ledger" python -m pytest -q kernel/test_ledger.py
@@ -38,5 +40,8 @@ jobs:
           HISTORICAL_LEDGER: 280c30e7878eff3d4ad6a206398b0538242b403d
         run: |
           git fetch --no-tags --depth=1 https://github.com/c0wb0yp0tat0/the-elephant.git "$HISTORICAL_LEDGER"
-          sh kernel/run.sh --history "$HISTORICAL_LEDGER" "$RUNNER_TEMP/historical"
+          if ! sh kernel/run.sh --history "$HISTORICAL_LEDGER" "$RUNNER_TEMP/historical" > "$RUNNER_TEMP/historical.log" 2>&1; then
+            tail -n 30 "$RUNNER_TEMP/historical.log"
+            exit 1
+          fi
           python kernel/exports.py "$RUNNER_TEMP/historical"

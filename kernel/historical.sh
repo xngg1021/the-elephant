@@ -20,6 +20,7 @@ while IFS= read -r path; do
   [[ $(git cat-file -t "$ref:$path") == blob ]]
   value=$(sha "$(resolve "$path")")
   [[ $value =~ ^[0-9a-f]{64}$ ]]
+  printf '%s\t%s\n' "$path" "$value" >> "$work/source-digests.tsv"
 done <<'INPUTS'
 kernel/read-kit-receipt.json
 kernel/evidence/section-2.md
@@ -191,73 +192,73 @@ for spec in \
 done
 
 # --- claims ---
-ark --action add-claim --claim-id "S1" --claim-type "empirical" --locator "section 1" --stance supports \
+ark --action add-claim --claim-id "S1" --claim-type "empirical" --locator "https://github.com/NousResearch/hermes-agent/issues/143379#issuecomment-7421343736" --stance supports \
   --text "Queue physics and the flat-file ceiling require a small core ask and a separate harness-neutral substrate." \
   --artifact-id "xngg-1204-strategy"
-ark --action add-claim --claim-id "S2" --claim-type "empirical" --locator "matrix" --stance supports \
+ark --action add-claim --claim-id "S2" --claim-type "empirical" --locator "https://github.com/NousResearch/hermes-agent/issues/143379#issuecomment-7381137630" --stance supports \
   --text "DP1-DP3 must be pure stdlib with zero runtime imports; DP4-DP5 are thin host wiring; the same bytes run cold and under WASI." \
   --artifact-id "xngg-axiomatic"
-ark --action add-claim --claim-id "S3" --claim-type "empirical" --locator "sections 2 and 4" --stance supports \
+ark --action add-claim --claim-id "S3" --claim-type "empirical" --locator "https://github.com/NousResearch/hermes-agent/issues/143379#issuecomment-7421343736" --stance supports \
   --text "Failure memory needs indexed retrieval, failure-time pre-action enforcement, origin authority, and durable revocation; post-hoc-only reflection fails." \
   --artifact-id "xngg-1204-strategy"
-ark --action add-claim --claim-id "S4" --claim-type "empirical" --locator "verification/" --stance supports \
+ark --action add-claim --claim-id "S4" --claim-type "empirical" --locator "$(resolve verification/plugin-tests.log)" --stance supports \
   --text "The rig's instruments ran: plugin 47/47, validate 0 warnings, E8 0/8 + 82 tests, read-restore 9e45b168/4fa0d60a, K-gate FAIL f4b47c10, WASI 7/7 under WasmEdge and Node, pin 34/34, kernel doctor ready." \
   --artifact-id "verify-plugin-tests"
-ark --action add-claim --claim-id "S5" --claim-type "decision" --locator "STRATEGY.md" --stance supports \
+ark --action add-claim --claim-id "S5" --claim-type "decision" --locator "$(resolve STRATEGY.md)" --stance supports \
   --text "Adopt the dual-track + fresh-repo strategy: core floor, plugin bridge, Failure-as-Memory + Governed State, field/bench; the comment is downstream." \
   --artifact-id "strategy-md"
-ark --action add-claim --claim-id "S6" --claim-type "decision" --locator "STACK.md" --stance supports \
+ark --action add-claim --claim-id "S6" --claim-type "decision" --locator "$(resolve STACK.md)" --stance supports \
   --text "Adopt the DP1-DP5 lower-triangular stack: RootLock, Origin+Tombstone, PureStub, CompactionHook/pre-action guard, ThinGlue adapters." \
   --artifact-id "stack-md"
-ark --action add-claim --claim-id "S7" --claim-type "identity" --locator "kernel/receipts.json" --stance supports \
+ark --action add-claim --claim-id "S7" --claim-type "identity" --locator "$(resolve run-record.md)" --stance supports \
   --text "The strategy, stack, rig evidence, plan, answer, run record, analysis, renderer, evidence pack and verification logs are byte-identified by the sha256 values registered in this ledger." \
   --artifact-id "run-record-md"
-ark --action add-claim --claim-id "S8" --claim-type "question" --locator "STRATEGY.md" --stance supports \
+ark --action add-claim --claim-id "S8" --claim-type "question" --locator "$(resolve STRATEGY.md)" --stance supports \
   --text "Open rows stay UNKNOWN: final repo name/license/governance, indexed store choice, 46-session corpus availability, plugin install/CI, atomic-write callback, Windows WASI gaps." \
   --artifact-id "strategy-md"
-ark --action add-claim --claim-id "S9" --claim-type "decision" --locator "run-record.md" --stance supports \
+ark --action add-claim --claim-id "S9" --claim-type "decision" --locator "$(resolve run-record.md)" --stance supports \
   --text "All 40 mechanisms fired on the real strategy/stack work with observable evidence; none optional, none absent." \
   --artifact-id "run-record-md"
-ark --action add-claim --claim-id "S10" --claim-type "decision" --locator "TRACK-B-KVNLOO.md" --stance supports \
+ark --action add-claim --claim-id "S10" --claim-type "decision" --locator "$(resolve TRACK-B-KVNLOO.md)" --stance supports \
   --text "Fold kvnloo/hermes-memory-chain@5422589029 port/v0.1 as the Track B reference adapter; no parallel plugin; the fresh repo adds the failure-origin/provenance substrate." \
   --artifact-id "track-b-doc"
-ark --action add-claim --claim-id "S11" --claim-type "empirical" --locator "verification/proto-tests.log" --stance supports \
+ark --action add-claim --claim-id "S11" --claim-type "empirical" --locator "$(resolve verification/proto-tests.log)" --stance supports \
   --text "DP1-DP3 probe: chain_core imported as a dependency from memory-chain/; the probe suite passes for tombstones, FTS5 failure index, budgeted reads, and stubs." \
   --artifact-id "verify-proto-tests"
-ark --action add-claim --claim-id "S12" --claim-type "empirical" --locator "verification/index-benchmark.json" --stance supports \
+ark --action add-claim --claim-id "S12" --claim-type "empirical" --locator "$(resolve verification/index-benchmark.json)" --stance supports \
   --text "Indexed-store probe: FTS5 p50 0.036 ms vs flat 0.3215 ms on 5,000 synthetic rows; informs, does not decide." \
   --artifact-id "verify-index-bench"
-ark --action add-claim --claim-id "S13" --claim-type "empirical" --locator "verification/kernel-tests.log" --stance supports \
+ark --action add-claim --claim-id "S13" --claim-type "empirical" --locator "$(resolve verification/kernel-tests.log)" --stance supports \
   --text "Kernel suite: 352 passed with the research extras; without them two pdf-readiness tests fail on the missing optional dependency." \
   --artifact-id "verify-kernel-tests"
-ark --action add-claim --claim-id "S14" --claim-type "empirical" --locator "verification/compression-eval-tests.log" --stance supports \
+ark --action add-claim --claim-id "S14" --claim-type "empirical" --locator "$(resolve verification/compression-eval-tests.log)" --stance supports \
   --text "Compression-eval tracked suite: 33 passed; the untracked high-density fixture has a maintainer-handle PII hit and is excluded until scrubbed." \
   --artifact-id "verify-compression-tests"
-ark --action add-claim --claim-id "S15" --claim-type "empirical" --locator "verification/mechanism-whole-lab-validate.log" --stance supports \
+ark --action add-claim --claim-id "S15" --claim-type "empirical" --locator "$(resolve verification/mechanism-whole-lab-validate.log)" --stance supports \
   --text "Mechanism whole-lab run validator PASS; the repo-wide validator flags background-review-72269-20261205 missing worker files (local run state, not a clean-repo failure)." \
   --artifact-id "verify-mech-whole"
-ark --action add-claim --claim-id "S16" --claim-type "empirical" --locator "verification/native-windows/kit-native-windows-wsl.log" --stance supports \
+ark --action add-claim --claim-id "S16" --claim-type "empirical" --locator "$(resolve verification/native-windows/kit-native-windows-wsl.log)" --stance supports \
   --text "Native Windows host seat-win-wsl2 via WSL2 seat-win-wsl2: KITTED, 400 files, read-restore 9ae32fde ALL PASS, attack battery 14/14, SEAT_RECEIPT 9bf2a76c; wasirun-node CASE-TABLE-FAIL is the named Windows-stratum gap." \
   --artifact-id "verify-native-kit"
-ark --action add-claim --claim-id "S17" --claim-type "empirical" --locator "verification/proto-tests.log" --stance supports \
+ark --action add-claim --claim-id "S17" --claim-type "empirical" --locator "$(resolve verification/proto-tests.log)" --stance supports \
   --text "Pre-action guard probe: prior failure warns with the fix, tombstoned ref blocks, revocation survives a simulated summary re-insert, cross-card occurrences share one failure; covered in the 18/18 suite." \
   --artifact-id "verify-proto-tests"
-ark --action add-claim --claim-id "S18" --claim-type "empirical" --locator "verification/plugin-doctor-patched.log" --stance supports \
+ark --action add-claim --claim-id "S18" --claim-type "empirical" --locator "$(resolve verification/plugin-doctor-patched.log)" --stance supports \
   --text "Plugin install path works and enables by name; repo-root plugin.yaml warning and doctor id-lookup miss are packaging rows; doctor by path with the seam on PYTHONPATH passes 5 hooks." \
   --artifact-id "verify-plugin-doctor"
-ark --action add-claim --claim-id "S19" --claim-type "empirical" --locator "verification/proto-tests.log" --stance supports \
+ark --action add-claim --claim-id "S19" --claim-type "empirical" --locator "$(resolve verification/proto-tests.log)" --stance supports \
   --text "Atomic-write callback probe: doc writes use the host callback with no host runtime import; threats block, no scanner fails closed, allow_unscanned is explicit; covered in the 18/18 suite." \
   --artifact-id "verify-proto-tests"
-ark --action add-claim --claim-id "S20" --claim-type "empirical" --locator "CHAIN-LESSONS.md" --stance supports \
+ark --action add-claim --claim-id "S20" --claim-type "empirical" --locator "$(resolve CHAIN-LESSONS.md)" --stance supports \
   --text "Chain lessons folded into the stack: pre-action governance, derived-artifact revocation, lifecycle cost account, metamorphic admission, concurrency anomalies, delivery-not-storage, trust ladder, temporal-form evidence." \
   --artifact-id "chain-lessons"
-ark --action add-claim --claim-id "S21" --claim-type "empirical" --locator "verification/proto-tests.log" --stance supports \
+ark --action add-claim --claim-id "S21" --claim-type "empirical" --locator "$(resolve verification/proto-tests.log)" --stance supports \
   --text "Chain probes: 18/18 tests; derived-artifact sweep flags summaries/embeddings/profiles; stale-generation, phantom-tool and reorder guards; FTS5 matches a trusted flat scan under differential, reversed-order, and round-trip admission." \
   --artifact-id "verify-proto-tests"
-ark --action add-claim --claim-id "S22" --claim-type "empirical" --locator "bot/outbox/latest.json" --stance supports \
+ark --action add-claim --claim-id "S22" --claim-type "empirical" --locator "$(resolve bot/outbox/latest.json)" --stance supports \
   --text "Backlog watchdog: baseline 59 items, ETag 304 silence in 2.3s, forced event replay 1 change then silent; CI runs 47624039879 + 47624092407 success with no commits and no issue comments; private issue #1 assigned; upstream read-only." \
   --artifact-id "bot-digest"
-ark --action add-claim --claim-id "S23" --claim-type "empirical" --locator "bot/receipts/latest-card.json" --stance supports \
+ark --action add-claim --claim-id "S23" --claim-type "empirical" --locator "$(resolve bot/receipts/latest-card.json)" --stance supports \
   --text "Verification card: 40/40 mechanisms fired, kernel CEG valid, decisions valid; digest d48e6aabcde8 carries the card and instrument receipts." \
   --artifact-id "bot-card"
 
@@ -384,7 +385,22 @@ ark --action validate-ceg > "$DIR/elephant-ceg-validation.json"
 ark --action export-decisions --output "$DIR/elephant-decisions.json"
 ark --action validate-decisions > "$DIR/elephant-decisions-validation.json"
 
+python3 - "$work" "$ref" <<'PYTHON'
+import json, pathlib, sys
+work, revision = pathlib.Path(sys.argv[1]), sys.argv[2]
+sources = dict(line.split("\t", 1) for line in (work / "source-digests.tsv").read_text().splitlines())
+graph = json.loads((work / "elephant-ceg.json").read_bytes())
+for anchor in graph["evidence_anchors"]:
+    locator = anchor["locator"]
+    if locator.startswith("https://github.com/"):
+        continue
+    commit, sep, path = locator.partition(":")
+    if not sep or commit != revision or path not in sources:
+        raise ValueError(f"unbound historical anchor: {locator}")
+(work / "elephant-sources.json").write_text(json.dumps({"ops_commit": revision, "sha256": sources},
+                                                       sort_keys=True, indent=2) + "\n")
+PYTHON
 python3 "$ROOT/kernel/exports.py" "$work"
-for file in elephant-ceg.json elephant-decisions.json elephant-ceg-validation.json elephant-decisions-validation.json; do
+for file in elephant-ceg.json elephant-decisions.json elephant-ceg-validation.json elephant-decisions-validation.json elephant-sources.json; do
   mv "$work/$file" "$out/$file"
 done

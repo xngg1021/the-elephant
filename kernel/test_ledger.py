@@ -131,3 +131,29 @@ def test_engine_pins_in_single_branch_and_preflight_missing_archival_input(tmp_p
     out = tmp_path / "historical"
     attempt = subprocess.run(["sh", "kernel/run.sh", "--history", revision, str(out)], cwd=engine, capture_output=True)
     assert attempt.returncode != 0 and not list(out.glob("*.json"))
+
+
+@pytest.mark.parametrize("prefix", ["40-8-findings", "40-8-within-kernel"])
+def test_composition_reports_measure_low_and_refuse_unknown(tmp_path, ledger, prefix):
+    from kernel.exports import validate_pair
+    directory = tmp_path / "kernel"
+    shutil.copytree(ledger / "kernel", directory)
+    draft, out = tmp_path / "draft.md", tmp_path / "output"
+    draft.write_text("The meeting moved to Tuesday.\n")
+    env = dict(os.environ, ELEPHANT_REPLY=str(draft), ELEPHANT_COMPOSITION_OUT=str(out))
+    def run():
+        return subprocess.run([sys.executable, str(directory / (prefix + ".py"))], env=env, capture_output=True)
+    valid = run()
+    assert valid.returncode == 0, valid.stderr.decode()
+    measurement = json.loads((out / (prefix + "-measurement.json")).read_bytes())
+    assert measurement["strict_fired"] == 0 and measurement["strict_total"] == 40
+    assert measurement["body_sha256"] == hashlib.sha256(draft.read_bytes()).hexdigest()
+    graph, decisions = out / (prefix + "-ceg.json"), out / (prefix + "-decisions.json")
+    assert validate_pair(graph, decisions) == {"graph_sha256": measurement[graph.name],
+                                               "decisions_sha256": measurement[decisions.name]}
+    strict = directory / "40-8-reply-strict.py"
+    assert measurement["input_sha256"][strict.name] == hashlib.sha256(strict.read_bytes()).hexdigest()
+    strict.write_text('print("measurement unavailable")\n')
+    shutil.rmtree(out)
+    unknown = run()
+    assert unknown.returncode != 0 and not out.exists()
