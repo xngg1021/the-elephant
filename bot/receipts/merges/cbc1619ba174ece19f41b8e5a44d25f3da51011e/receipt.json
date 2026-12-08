@@ -1,0 +1,145 @@
+{
+  "base": "620096c91cb821d846157eac24e32e581a198713",
+  "candidate": "cbc1619ba174ece19f41b8e5a44d25f3da51011e",
+  "cases": {
+    "comment-pages": {
+      "finding": "P2-08",
+      "source": "bot/operations.py",
+      "source_sha256": "0f19a4b7da249a46b324c835fa1fdb6c9a17d71bec3d05870a3489601250844a",
+      "stages": {
+        "allowed": {
+          "exit": 0,
+          "file": "comment-pages-allowed.json",
+          "sha256": "e90fce134e2334854034f850ac2ab0a15ed831935f51cb1d0263127de7e56c10"
+        },
+        "base": {
+          "exit": 1,
+          "file": "comment-pages-base.json",
+          "sha256": "a51b301c300a01d7a0a824f6770e684b4e20d260a02e79c84a04803790548101"
+        },
+        "merged": {
+          "exit": 0,
+          "file": "comment-pages-merged.json",
+          "sha256": "e5d1c5ffefd710898b3e66436687fe9843b26aefca4a151724107cf5763fc788"
+        },
+        "withdrawn": {
+          "exit": 1,
+          "file": "comment-pages-withdrawn.json",
+          "sha256": "a51b301c300a01d7a0a824f6770e684b4e20d260a02e79c84a04803790548101"
+        }
+      }
+    },
+    "detached-write": {
+      "finding": "P2-04",
+      "source": "proto/fams/concurrency.py",
+      "source_sha256": "6c07337691a86f35c109b33dc40a77255133e4882f6e0b727aa90371d483cc5a",
+      "stages": {
+        "allowed": {
+          "exit": 0,
+          "file": "detached-write-allowed.json",
+          "sha256": "0d64f9a3e4bba0b62bcd39f1bdad8421ed37b6ca4e0515a3f37cc848988f4e15"
+        },
+        "base": {
+          "exit": 1,
+          "file": "detached-write-base.json",
+          "sha256": "3bc1ad7e06a089a937f07471ec89822b916170f3c0c2e14cfd4869dafab57c20"
+        },
+        "merged": {
+          "exit": 0,
+          "file": "detached-write-merged.json",
+          "sha256": "733f88a11b5e8ea7121f7acdd60d0591e48f421672fa174713ce256e237e9bca"
+        },
+        "withdrawn": {
+          "exit": 1,
+          "file": "detached-write-withdrawn.json",
+          "sha256": "3bc1ad7e06a089a937f07471ec89822b916170f3c0c2e14cfd4869dafab57c20"
+        }
+      }
+    },
+    "reported-evidence": {
+      "finding": "P3-04",
+      "source": "bot/batch_prep.py",
+      "source_sha256": "c0dcad8566df3281537222679e19e78f83581b8be1acdf46ac21b2b7047f22c6",
+      "stages": {
+        "allowed": {
+          "exit": 0,
+          "file": "reported-evidence-allowed.json",
+          "sha256": "2e7ee4e445f252264255da6fb2c664466f4d6520dce4d498c25c484dc476f828"
+        },
+        "base": {
+          "exit": 1,
+          "file": "reported-evidence-base.json",
+          "sha256": "234a6ab0f95eb68caa4a1a6abb1e35ade2b34a119facd2f94b4dccae76d915f8"
+        },
+        "merged": {
+          "exit": 0,
+          "file": "reported-evidence-merged.json",
+          "sha256": "e7363b81cf293678f2af038b67c6f21c106800d6d4b793470c93d3e97cc42509"
+        },
+        "withdrawn": {
+          "exit": 1,
+          "file": "reported-evidence-withdrawn.json",
+          "sha256": "234a6ab0f95eb68caa4a1a6abb1e35ade2b34a119facd2f94b4dccae76d915f8"
+        }
+      }
+    },
+    "required-instruments": {
+      "finding": "P2-01",
+      "source": "bot/backlog_watch.py",
+      "source_sha256": "77710fd213b8847ea2be3d5d6d2ca19f0cccc4ff967f601b850a1844780795b8",
+      "stages": {
+        "allowed": {
+          "exit": 0,
+          "file": "required-instruments-allowed.json",
+          "sha256": "c2814e20b9a01b0c9ca4800c2078cac3667a2c95a49dcaf766a7abcc57075123"
+        },
+        "base": {
+          "exit": 1,
+          "file": "required-instruments-base.json",
+          "sha256": "de35fccb688747b493a5ba6e083a425d7090cee2db7bfd586f17d5e72ab83792"
+        },
+        "merged": {
+          "exit": 0,
+          "file": "required-instruments-merged.json",
+          "sha256": "e5067370d4d540e63eae034ea3392a415f8f0408e00d7498e660e336b21a53eb"
+        },
+        "withdrawn": {
+          "exit": 1,
+          "file": "required-instruments-withdrawn.json",
+          "sha256": "de35fccb688747b493a5ba6e083a425d7090cee2db7bfd586f17d5e72ab83792"
+        }
+      }
+    },
+    "stack-line": {
+      "finding": "P3-01",
+      "source": "proto/fams/index.py",
+      "source_sha256": "3f15935e1d46d9b0901a40202320669ba5b61aad66f6ff266aada06b3c67d886",
+      "stages": {
+        "allowed": {
+          "exit": 0,
+          "file": "stack-line-allowed.json",
+          "sha256": "0dc90032f9fa0166bc3a5fc18d2123e9875339e1ca253dbaf957e55595b81e70"
+        },
+        "base": {
+          "exit": 1,
+          "file": "stack-line-base.json",
+          "sha256": "423212895b6b5f576410b350c5a230aadd8c3e09f8eeb00386a28ee03c22cbda"
+        },
+        "merged": {
+          "exit": 0,
+          "file": "stack-line-merged.json",
+          "sha256": "2c88e43d2d4fc7a4bbf18040601149888f287c735c586ebc8f165fb2051604fd"
+        },
+        "withdrawn": {
+          "exit": 1,
+          "file": "stack-line-withdrawn.json",
+          "sha256": "423212895b6b5f576410b350c5a230aadd8c3e09f8eeb00386a28ee03c22cbda"
+        }
+      }
+    }
+  },
+  "merge": "f82eb58006a1fef5620a120358c6282521f3b451",
+  "merge_tree": "f40dde7abbb00e374e5a361c14565ef002401ff1",
+  "probe_sha256": "0b209339765861044097cf778d706a7a46bf256c4862033476988bc799eed863",
+  "schema": 1
+}

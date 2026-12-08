@@ -1,0 +1,52 @@
+{
+  "repository": "xngg1021/the-elephant",
+  "pull_request": 1,
+  "candidate": "cbc1619ba174ece19f41b8e5a44d25f3da51011e",
+  "base": "620096c91cb821d846157eac24e32e581a198713",
+  "merge": "f82eb58006a1fef5620a120358c6282521f3b451",
+  "merge_tree": "f40dde7abbb00e374e5a361c14565ef002401ff1",
+  "operational_code_commit": "fdc37691fd5e8cec67831bae2d123b03f5b79fa3",
+  "artifact": {
+    "id": 16129635000,
+    "name": "merge-receipt-cbc1619ba174ece19f41b8e5a44d25f3da51011e",
+    "zip_digest": "sha256:24fc6863af5dc57bd1db9f33f263c2db1582c52ec15fea3a1d6b7fac40d14a58",
+    "run": 47972855354,
+    "url": "https://github.com/xngg1021/the-elephant/actions/runs/47972855354/artifacts/16129635000"
+  },
+  "checks": [
+    {
+      "name": "pins",
+      "conclusion": "success",
+      "status": "completed",
+      "url": "https://github.com/xngg1021/the-elephant/actions/runs/47972855331/job/147162987562",
+      "id": 147162987562,
+      "completed_at": "2026-12-08T02:41:34Z"
+    },
+    {
+      "name": "merge-receipt",
+      "conclusion": "success",
+      "status": "completed",
+      "url": "https://github.com/xngg1021/the-elephant/actions/runs/47972855354/job/147162985863",
+      "id": 147162985863,
+      "completed_at": "2026-12-08T02:42:34Z"
+    },
+    {
+      "name": "test",
+      "conclusion": "success",
+      "status": "completed",
+      "url": "https://github.com/xngg1021/the-elephant/actions/runs/47972855323/job/147162985342",
+      "id": 147162985342,
+      "completed_at": "2026-12-08T02:41:55Z"
+    }
+  ],
+  "test_result": "118 passed in 5.21s",
+  "integration_log": [
+    "Validating ops-state at fdc37691fd5e8cec67831bae2d123b03f5b79fa3",
+    "validated final bytes for 22 CEG/decision pairs",
+    "5 passed in 18.48s",
+    "validated final bytes for 1 CEG/decision pairs"
+  ],
+  "pin_log": [
+    "Pin OK: tree == manifest (46 files) and 44/44 byte-pins match HEAD"
+  ]
+}
