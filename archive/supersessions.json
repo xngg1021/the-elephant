@@ -1,0 +1,248 @@
+{
+  "source_commit": "280c30e7878eff3d4ad6a206398b0538242b403d",
+  "edition": "Normalized public locators. Original claims retain their historical evidence class.",
+  "pairs": [
+    {
+      "graph_sha256": "bc60cf207249000148526329c75730d248809b25e4543e441bce12457545123c",
+      "decisions_sha256": "8dc9392be8cd08d8035c1e05a6c06f46356de568a4825fbea3c5eae63a12f6e8",
+      "original_graph_sha256": "33003e1f621248b58441f8b700aba3d3a96c4125bfd8e5aae62067038490973e",
+      "original_decisions_sha256": "8dc9392be8cd08d8035c1e05a6c06f46356de568a4825fbea3c5eae63a12f6e8",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/comment-7471452155-ceg.json",
+      "decisions": "archive/exports/bot/receipts/comment-7471452155-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/comment-7471452155-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/comment-7471452155-decisions.json"
+    },
+    {
+      "graph_sha256": "01dc1f6dbbbe20d00ac0b99a4d3f3ca415f1d99de9dded87b50a8eb7e5013948",
+      "decisions_sha256": "f5722e74743283a6d8a82842d52435fb10f9d5ed2740207b69717ea23e1bbeee",
+      "original_graph_sha256": "dc3635c5bc5857bac366e511935d64a5afe4e84b40dc594472056f892753d34a",
+      "original_decisions_sha256": "f5722e74743283a6d8a82842d52435fb10f9d5ed2740207b69717ea23e1bbeee",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-03cf355045fa-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-03cf355045fa-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-03cf355045fa-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-03cf355045fa-decisions.json"
+    },
+    {
+      "graph_sha256": "65330d50428f85fecde128ea3e0423d2804977094339899a602d1b5b55f6e4e0",
+      "decisions_sha256": "2a072dd3bfba100214928cef3784948e1e61712d1bf2737617ddb50054b7abaf",
+      "original_graph_sha256": "3bac80823c6ed1142614793c7ac9f4c212b91bf554609468fbf2319f02653c31",
+      "original_decisions_sha256": "2a072dd3bfba100214928cef3784948e1e61712d1bf2737617ddb50054b7abaf",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-1213bd81a5a5-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-1213bd81a5a5-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-1213bd81a5a5-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-1213bd81a5a5-decisions.json"
+    },
+    {
+      "graph_sha256": "1916d860c2d70535a9a851fd0891d7e3c7d4cc7feaa66ba8c396057d7d14d59d",
+      "decisions_sha256": "78a91eaa0c2c25cbf5b5e9e3efa1d569084dbbc99040971e1f3292c2cf2cda9a",
+      "original_graph_sha256": "0a95f1e6d38cafbe065f006e1de845ccf549c9d5ce2e8756a3f6e0587ec73d7b",
+      "original_decisions_sha256": "78a91eaa0c2c25cbf5b5e9e3efa1d569084dbbc99040971e1f3292c2cf2cda9a",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-1ef867c407ce-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-1ef867c407ce-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-1ef867c407ce-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-1ef867c407ce-decisions.json"
+    },
+    {
+      "graph_sha256": "c4c067ef814e8a5813e64bf1d99d677071bbcb28bd893ea52ebe45abdf970f5f",
+      "decisions_sha256": "7468513cd5115b26aaffbb9bb95c807c1d562961d5f35b04116b5e618f6feac4",
+      "original_graph_sha256": "7b380cfd9bb102d23fea60f7b9a99caee59f654d2dca8a75bddbf410e761285f",
+      "original_decisions_sha256": "7468513cd5115b26aaffbb9bb95c807c1d562961d5f35b04116b5e618f6feac4",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-42d0d435efa6-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-42d0d435efa6-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-42d0d435efa6-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-42d0d435efa6-decisions.json"
+    },
+    {
+      "graph_sha256": "64c78d292200d0eff04c3f58d9f311277029512faa277bad9bc7c8a0ed5abe32",
+      "decisions_sha256": "235dd8940add69ddd9f395e94686785d1b4dc9ad8dde1a2954cb1a31f5c6c76c",
+      "original_graph_sha256": "0c61ca7afaeee8ba60a7c8f855684e5aa8f3682c5ed9dad8d9cdb62fe0dabd90",
+      "original_decisions_sha256": "235dd8940add69ddd9f395e94686785d1b4dc9ad8dde1a2954cb1a31f5c6c76c",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-68a09a031c2c-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-68a09a031c2c-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-68a09a031c2c-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-68a09a031c2c-decisions.json"
+    },
+    {
+      "graph_sha256": "ccf9ae72c9187e362c3cbf8be183a345113c8aa111fd36e0fee0f1a640966ecf",
+      "decisions_sha256": "e5606c6b2e06fccf5398fce9f816ec73ddca9e843e3554572e7fe6ade20941e2",
+      "original_graph_sha256": "ff2d854c3c8f0c1e4bb09de669309dc05e3fe3650772816225e299941eef7ba2",
+      "original_decisions_sha256": "e5606c6b2e06fccf5398fce9f816ec73ddca9e843e3554572e7fe6ade20941e2",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-6ab2f413e425-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-6ab2f413e425-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6ab2f413e425-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6ab2f413e425-decisions.json"
+    },
+    {
+      "graph_sha256": "443742fdd0a9ed043475859643a9fb03e7502094b9b62686759f42b8941df8a5",
+      "decisions_sha256": "4856909ffecf7db4f815588cfc254336077d50d6857337430513fc1b8a2880da",
+      "original_graph_sha256": "3cee7c82305a8bb36e9e972781c2ea04c7b7334700494a3f15eba4dcb7f01f38",
+      "original_decisions_sha256": "4856909ffecf7db4f815588cfc254336077d50d6857337430513fc1b8a2880da",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-6d49d5f94ad6-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-6d49d5f94ad6-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6d49d5f94ad6-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6d49d5f94ad6-decisions.json"
+    },
+    {
+      "graph_sha256": "d38020a011f980340230f3f492df83c0402ff3b00fa822a4a1396d5204286763",
+      "decisions_sha256": "5249d8be45f276d57184136172fc70ec30b6544707096a0d766093ee42931a5f",
+      "original_graph_sha256": "80dbc554f65b5f4ef3ebbeb62bb8f17cd19df12a6ca90e30b67ca45fb44a9912",
+      "original_decisions_sha256": "5249d8be45f276d57184136172fc70ec30b6544707096a0d766093ee42931a5f",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-6ea68b311155-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-6ea68b311155-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6ea68b311155-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-6ea68b311155-decisions.json"
+    },
+    {
+      "graph_sha256": "0e5549fbdfe2395b31a63d65a5c4f4ca3f816b8f40d0d2eeca07616ad0cc7942",
+      "decisions_sha256": "5faeb82120fa96b1311d4ba1c03b333aaf68efbba136faacd1c08adacf2c45e7",
+      "original_graph_sha256": "30e3cdd9b6a3603a1aae371bfb7b3fa7ef20927b35cad397eaf1ba2c0bdaba22",
+      "original_decisions_sha256": "5faeb82120fa96b1311d4ba1c03b333aaf68efbba136faacd1c08adacf2c45e7",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-8d7541f9deb9-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-8d7541f9deb9-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-8d7541f9deb9-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-8d7541f9deb9-decisions.json"
+    },
+    {
+      "graph_sha256": "052446a6439845ffa9d8744d6f198cd603c99dc083a3462aab8e041a589c6b69",
+      "decisions_sha256": "5912e6b957657edfc667c9ac1586e572c58430932c3cdcdf1e88e58db1cba6e6",
+      "original_graph_sha256": "5afdffdd995210f44eb0e32105734aaec2b3ca702343aa5b12f43cf0f66d0946",
+      "original_decisions_sha256": "5912e6b957657edfc667c9ac1586e572c58430932c3cdcdf1e88e58db1cba6e6",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-90849c66f051-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-90849c66f051-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-90849c66f051-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-90849c66f051-decisions.json"
+    },
+    {
+      "graph_sha256": "2dbce49dca1cf4728165afe88372459ef58a071842fd4c417514610a2fd35c2d",
+      "decisions_sha256": "839df92fef31e448913100943b8f5e36634e459182dc4f6aebe4298403746a11",
+      "original_graph_sha256": "21860efd4c5cd91a0bcce70d7b8875f476a28c21ce73d0ac6c27e92d681054b6",
+      "original_decisions_sha256": "839df92fef31e448913100943b8f5e36634e459182dc4f6aebe4298403746a11",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-a78f7a46609f-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-a78f7a46609f-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-a78f7a46609f-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-a78f7a46609f-decisions.json"
+    },
+    {
+      "graph_sha256": "c831859c1281c85c15a701eaabd00ab25d75f4ff19fb33afb1eac0ce5675b921",
+      "decisions_sha256": "7011808069f3d25fd49547eb62e699b7daf4ec6c98176194f79cad859dbd81f1",
+      "original_graph_sha256": "72a8a9b46a0663ae984604399dd5c010d7c9a776b62c435ef37eacd30d92562a",
+      "original_decisions_sha256": "7011808069f3d25fd49547eb62e699b7daf4ec6c98176194f79cad859dbd81f1",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-aba193db94ea-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-aba193db94ea-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-aba193db94ea-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-aba193db94ea-decisions.json"
+    },
+    {
+      "graph_sha256": "48e47553abc723c4a02228620dd500365e31cce2294f5e2c89e18530718f3a6f",
+      "decisions_sha256": "1825c35df90bf8ba2bd2f7af57d59093c175b39d0d991555c3b257a520ef978a",
+      "original_graph_sha256": "66c6867b453ac7f360670e45ce123679eda60164dad06ec7409a4af01d762704",
+      "original_decisions_sha256": "1825c35df90bf8ba2bd2f7af57d59093c175b39d0d991555c3b257a520ef978a",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-b0560b09ab3c-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-b0560b09ab3c-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b0560b09ab3c-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b0560b09ab3c-decisions.json"
+    },
+    {
+      "graph_sha256": "638b284f279836af2dd7e7b6aee02a2a43fce8cf1a3e6b0e1f9a93055b7169d5",
+      "decisions_sha256": "5c1e2f47572cf00ec7481cae55b901891a25c24557faf9a0cdf06a50f4a16b74",
+      "original_graph_sha256": "58aeb3dd36af24d3d8b147b875bedeef020569fee14326822ad35cf27a70131e",
+      "original_decisions_sha256": "5c1e2f47572cf00ec7481cae55b901891a25c24557faf9a0cdf06a50f4a16b74",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-b58900c34959-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-b58900c34959-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b58900c34959-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b58900c34959-decisions.json"
+    },
+    {
+      "graph_sha256": "c9b18db9bae6e18df6e5a64b9b671253285fa367903733f5664127761fe5fba5",
+      "decisions_sha256": "e0a2709e2b3292016aca90d868aaefc9792efcec5d5d2e1bcf5af6bd18b02605",
+      "original_graph_sha256": "21f57ad82adff7ffd5cdd196a69dd5cc0ed1daa3f19d15c515bb46fe37cc3008",
+      "original_decisions_sha256": "e0a2709e2b3292016aca90d868aaefc9792efcec5d5d2e1bcf5af6bd18b02605",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-b5e803470c10-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-b5e803470c10-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b5e803470c10-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-b5e803470c10-decisions.json"
+    },
+    {
+      "graph_sha256": "d2f9a0878d2e41da6463771ede977bbfd71d64bb60cf2f9644502674c7d94246",
+      "decisions_sha256": "7938040fa19acdfddc9cd0298164ca707b7ae3f842aa3eedbe59d33931b2f123",
+      "original_graph_sha256": "cefe92b00ebd1ab0eba781051aafc9aaf8e013d530e394c274b5b7a3bf061e51",
+      "original_decisions_sha256": "7938040fa19acdfddc9cd0298164ca707b7ae3f842aa3eedbe59d33931b2f123",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-d48e6aabcde8-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-d48e6aabcde8-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-d48e6aabcde8-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-d48e6aabcde8-decisions.json"
+    },
+    {
+      "graph_sha256": "9dbd6aac0c103d5bed03ba6988a7d4066ccd04cffd445af31016260c18d76cf2",
+      "decisions_sha256": "b0a623759d80d25882bee46cafdefcefc9e3ae901f9b1c237fd8dd411d5f3a7f",
+      "original_graph_sha256": "1da4aa32c309a472105cfa7d36c2bfcdbf66408642758e2b726feecd9755aa9e",
+      "original_decisions_sha256": "b0a623759d80d25882bee46cafdefcefc9e3ae901f9b1c237fd8dd411d5f3a7f",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-d5f98c7317ed-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-d5f98c7317ed-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-d5f98c7317ed-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-d5f98c7317ed-decisions.json"
+    },
+    {
+      "graph_sha256": "16a8d0bb1dc511d4af46d635717e77869ed0e1d1b0025dfa7d073f1adffe1a23",
+      "decisions_sha256": "cae51a1cfd5ca2e2071d19e03515dace93282525b070582f7132ada3194a7a9f",
+      "original_graph_sha256": "a378655a0b87e10a35c2be2ad00b51720e146ff967817662ccbb69a3ecb44476",
+      "original_decisions_sha256": "cae51a1cfd5ca2e2071d19e03515dace93282525b070582f7132ada3194a7a9f",
+      "original_graph_digest_mismatch": false,
+      "graph": "archive/exports/bot/receipts/digest-e03201d20332-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-e03201d20332-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-e03201d20332-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-e03201d20332-decisions.json"
+    },
+    {
+      "graph_sha256": "141c20ae75cfd7c93e673b96ce3fda4cd15d339cf91573fdf96fe661142946fd",
+      "decisions_sha256": "106dc5bc04bd1e77e709580169427d06819cf0756d7d31c1697386843d839be9",
+      "original_graph_sha256": "abe1cb8aebe4002b86f20fde11a468d4c018f034185298967bf45deb11bd2bb8",
+      "original_decisions_sha256": "106dc5bc04bd1e77e709580169427d06819cf0756d7d31c1697386843d839be9",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-e4f4403dca82-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-e4f4403dca82-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-e4f4403dca82-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-e4f4403dca82-decisions.json"
+    },
+    {
+      "graph_sha256": "844e4ffb0cfda3a7e212649ce99fcf5627878f887316ec538101cc07e43df29e",
+      "decisions_sha256": "3be337973379b2db98352908ee30f13637a69506feef476d7e24e43039cde4cc",
+      "original_graph_sha256": "cfa329e4e7f6b67e7da8a878658a36bb0de03bf695293aaf0a688ae8c925e455",
+      "original_decisions_sha256": "3be337973379b2db98352908ee30f13637a69506feef476d7e24e43039cde4cc",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/bot/receipts/digest-f0de6776a4fc-ceg.json",
+      "decisions": "archive/exports/bot/receipts/digest-f0de6776a4fc-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-f0de6776a4fc-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/bot/receipts/digest-f0de6776a4fc-decisions.json"
+    },
+    {
+      "graph_sha256": "030a149b291addff27418b63ab56a3a465b2308734ef9b39b8c35bb16a96977f",
+      "decisions_sha256": "56e8180e48a6ebfed80805638eb493f028bbf9f06e63c23eec5fc493aa2227ad",
+      "original_graph_sha256": "702d27f34507526be80480bfa3a624c30f8bb9d4421a789d6e8438df8e1a0519",
+      "original_decisions_sha256": "56e8180e48a6ebfed80805638eb493f028bbf9f06e63c23eec5fc493aa2227ad",
+      "original_graph_digest_mismatch": true,
+      "graph": "archive/exports/conversions/54572-fuzzy-guard/conversion-54572-ceg.json",
+      "decisions": "archive/exports/conversions/54572-fuzzy-guard/conversion-54572-decisions.json",
+      "original_graph": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/conversions/54572-fuzzy-guard/conversion-54572-ceg.json",
+      "original_decisions": "https://github.com/c0wb0yp0tat0/the-elephant/blob/280c30e7878eff3d4ad6a206398b0538242b403d/conversions/54572-fuzzy-guard/conversion-54572-decisions.json"
+    }
+  ]
+}

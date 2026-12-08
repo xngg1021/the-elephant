@@ -1,0 +1,35 @@
+{
+  "protocol": "decision-ledger-1.0",
+  "ledger_id": "dl-8b59661dcafaa98b",
+  "ledger_digest": "8b59661dcafaa98be616979fbf8ea7fa6f3b11ff3919899b9892c774fdd51a40",
+  "verification_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "verification_manifest": {},
+  "decisions": [
+    {
+      "id": "d-b0560b09ab3c",
+      "title": "Human review for backlog digest b0560b09ab3c",
+      "normalized_title": "Human review for backlog digest b0560b09ab3c",
+      "decision_type": "explore",
+      "entry_kind": "decision",
+      "decision_action": "explore",
+      "decision_digest": "5afb80522fccb51255e0c885398ee510126e6eb81da1acdf5f451fb465d0d2c6",
+      "metadata": {
+        "rationale": "Read-only upstream digest; no comments, labels, closes, or assignments were written.",
+        "initial_verdict": "positive",
+        "verdict": "positive"
+      }
+    }
+  ],
+  "bases": [],
+  "forks": [],
+  "state_events": [
+    {
+      "event_id": "evt-b6037f47e2a4b806e6c7a080c8fe23ac",
+      "decision_id": "d-b0560b09ab3c",
+      "to_state": "active",
+      "sequence": 1
+    }
+  ],
+  "corrections": [],
+  "uncertainties": []
+}

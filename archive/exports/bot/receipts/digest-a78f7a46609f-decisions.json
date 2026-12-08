@@ -1,0 +1,35 @@
+{
+  "protocol": "decision-ledger-1.0",
+  "ledger_id": "dl-baa38aa4d01fa7c5",
+  "ledger_digest": "baa38aa4d01fa7c532638cf3f886a2b835f2433951aed94b18111eab1c7540a3",
+  "verification_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "verification_manifest": {},
+  "decisions": [
+    {
+      "id": "d-a78f7a46609f",
+      "title": "Human review for backlog digest a78f7a46609f",
+      "normalized_title": "Human review for backlog digest a78f7a46609f",
+      "decision_type": "explore",
+      "entry_kind": "decision",
+      "decision_action": "explore",
+      "decision_digest": "56c4dd8d948e9bd6fb7eafc2d36f91a2368cdb5ac39bda11919e500331ba2bc7",
+      "metadata": {
+        "rationale": "Read-only upstream digest; no comments, labels, closes, or assignments were written.",
+        "initial_verdict": "positive",
+        "verdict": "positive"
+      }
+    }
+  ],
+  "bases": [],
+  "forks": [],
+  "state_events": [
+    {
+      "event_id": "evt-cda21306df622990beac0d16266698c3",
+      "decision_id": "d-a78f7a46609f",
+      "to_state": "active",
+      "sequence": 1
+    }
+  ],
+  "corrections": [],
+  "uncertainties": []
+}
