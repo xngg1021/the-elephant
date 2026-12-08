@@ -1,17 +1,4 @@
-#!/usr/bin/env python3
-"""gate_post — the pre-post gate for hand-commented public posts.
-
-Every public post from this rig runs through the machine BEFORE it lands:
-1. 40/8 trio measurement on the exact comment text (reply-check / strict / lp-loop)
-2. ARK kernel record (artifact -> claim -> decision -> exports -> validations)
-3. only then, if --post is given, the comment is posted and its URL returned
-
-Never "chance" the check for intent: the measurement prints as-is; a short
-note measures as a short note. The record binds the post to its numbers.
-Usage:
-  python3 bot/gate_post.py <comment-file.md> \
-      --repo c0wb0yp0tat0/the-elephant --issue 6 [--post]
-"""
+"""Measure a draft, or publish a measured event and bind its receipt to the GitHub comment."""
 from __future__ import annotations
 
 import argparse
@@ -19,114 +6,118 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ARK = os.environ.get("ARK", "academic-research-kernel")
-MAP = os.environ.get(
-    "ELEPHANT_PROCESS_MAP",
-    str(ROOT.parent.parent / "drop" / "rfc143379-20261125-reply-stage" / "PROCESS-MAP-20261206.md"),
-)
-# The 40/8 checkers live on ops-state (the razor moved them off main);
-# materialize them per-run from the ops-state ref, falling back to the local
-# checkout when the ref is unavailable (offline rig).
-CHECKERS = ["40-8-reply-check.py", "40-8-reply-strict.py", "lp-loop-check.py"]
-MEASURE_DIR = Path(os.environ.get("ELEPHANT_MEASURE_DIR", str(Path("/tmp/neg-check/measures"))))
+sys.path.insert(0, str(ROOT))
+from kernel.exports import validate_pair
+from bot.operations import comments
+
+CHECKS = {"40-8-reply-check.py": 40, "40-8-reply-strict.py": 40, "lp-loop-check.py": 14}
+DEPENDENCIES = ("map_40_8.py", "check-40-8-map.py", "process-map.md")
 
 
-def _resolve_checkers() -> dict:
-    available = {}
-    MEASURE_DIR.mkdir(parents=True, exist_ok=True)
-    for name in CHECKERS:
-        local = ROOT / "kernel" / name
-        if local.exists():
-            available[name] = local
-            continue
-        out = subprocess.run(
-            ["git", "-C", str(ROOT), "show", f"origin/ops-state:kernel/{name}"],
-            capture_output=True, text=True, timeout=60)
-        if out.returncode == 0:
-            target = MEASURE_DIR / name
-            target.write_text(out.stdout, encoding="utf-8")
-            available[name] = target
-    return available
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
 
 
-def measure(comment_path: Path) -> dict:
-    env = dict(os.environ, ELEPHANT_REPLY=str(comment_path), ELEPHANT_PROCESS_MAP=str(MAP))
-    out = {}
-    for name, script in _resolve_checkers().items():
-        r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=120)
-        line = (r.stdout or r.stderr).strip().splitlines()
-        out[name] = {"exit": r.returncode, "signal": line[-1] if line else ""}
-    return out
+def run(cmd, **kwargs):
+    return subprocess.run(cmd, capture_output=True, check=True, timeout=120, **kwargs)
 
 
-def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict) -> None:
-    db = ROOT / "bot" / "ledger.db"
-    short = sha[:12]
-    # Record ids are scoped by target thread: the same body posted to two
-    # issues is two post events (two artifacts/claims/decisions), while the
-    # body-level duplicate protection still works via per-thread ids.
-    scope = f"i{url.rstrip('/').split('/')[-1]}" if "issues/" in url else "x"
-    payload = json.dumps({"expression": "sha256 of the comment body", "result": sha,
-                          "verified": True, "backend": "sha256sum",
-                          "inputs": {k: f"{v['exit']}: {v['signal']}" for k, v in measurements.items()}})
-    def run(*a):
-        subprocess.run([ARK, "ledger", "--db", str(db), *a], check=True, capture_output=True, text=True, timeout=180)
-    try:
-        run("--action", "register-artifact", "--artifact-id", f"comment-{short}-{scope}", "--artifact-kind", "computation_artifact",
-            "--locator", url, "--payload-json", payload)
-    except subprocess.CalledProcessError as e:
-        err = (e.stderr or e.stdout or "").lower()
-        if "collision" in err or "already exists" in err or "unique" in err:
-            print(f"[kernel] {short} already recorded — refusing to re-record or re-post")
-            raise SystemExit(2)
-        raise
-    run("--action", "add-claim", "--claim-id", f"c-{short}-{scope}", "--claim-type", "decision",
-        "--locator", url, "--stance", "supports", "--text", f"Comment {short} measured and recorded before posting.",
-        "--artifact-id", f"comment-{short}-{scope}")
-    run("--action", "record-decision", "--decision-id", f"d-{short}-{scope}",
-        "--title", f"Post comment {short}", "--rationale", "Measured by 40/8 trio and recorded in the kernel before posting.",
-        "--status", "active", "--verdict", "positive")
-    run("--action", "export-ceg", "--output", str(ROOT / "bot" / "receipts" / f"comment-{short}-ceg.json"))
-    run("--action", "validate-ceg", "--output", str(ROOT / "bot" / "receipts" / f"comment-{short}-validation.json"))
-    run("--action", "export-decisions", "--output", str(ROOT / "bot" / "receipts" / f"comment-{short}-decisions.json"))
-    run("--action", "validate-decisions", "--output", str(ROOT / "bot" / "receipts" / f"comment-{short}-decisions-validation.json"))
-    print(f"[kernel] recorded {short} in {db.name}")
+def measure(path, ref="origin/ops-state", process_map=None, repo=ROOT):
+    commit = run(["git", "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{commit}}"]).stdout.decode().strip()
+    bindings, results = {}, {}
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        for name in (*DEPENDENCIES, *CHECKS):
+            if name == "process-map.md" and process_map:
+                data = Path(process_map).read_bytes()
+            else:
+                data = run(["git", "-C", str(repo), "show", f"{commit}:kernel/{name}"]).stdout
+            (directory / name).write_bytes(data)
+            bindings[name] = sha(data)
+        data = Path(path).read_bytes()
+        reply = directory / "reply.md"
+        reply.write_bytes(data)
+        env = dict(os.environ, ELEPHANT_REPLY=str(reply), ELEPHANT_PROCESS_MAP=str(directory / "process-map.md"))
+        run([sys.executable, str(directory / "check-40-8-map.py")], env=env)
+        for name, denominator in CHECKS.items():
+            result = subprocess.run([sys.executable, str(directory / name)], env=env,
+                                    capture_output=True, text=True, timeout=120)
+            match = re.search(r"^(?:40/8 composition[^\n]*?|LP-loop check) — (\d+)/(\d+) ", result.stdout, re.M)
+            if (result.returncode not in (0, 1) or not match or int(match[2]) != denominator
+                    or int(match[1]) > denominator or (result.returncode == 0) != (int(match[1]) == denominator)):
+                raise ValueError(f"{name} did not produce a valid measurement (exit {result.returncode})")
+            results[name] = {"fired": int(match[1]), "total": denominator, "exit": result.returncode,
+                             "stdout_sha256": sha(result.stdout.encode())}
+    return {"ops_commit": commit, "body_sha256": sha(data), "inputs": bindings, "measurements": results}
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("comment", type=Path)
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--issue", required=True)
-    ap.add_argument("--post", action="store_true", help="post after measure + record (default: measure only)")
-    args = ap.parse_args()
+def record(folder, event, url, measurement):
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        def ark(*args):
+            run([os.environ.get("ARK", "academic-research-kernel"), "ledger", "--db",
+                 str(Path(tmp) / "event.db"), *args])
+        payload = {"expression": "sha256 of the measured UTF-8 comment", "result": measurement["body_sha256"],
+                   "verified": True, "backend": "sha256", "inputs": {"measurement": json.dumps(measurement, sort_keys=True)}}
+        ark("--action", "register-artifact", "--artifact-kind", "computation_artifact", "--artifact-id", event,
+            "--locator", url, "--payload-json", json.dumps(payload))
+        ark("--action", "add-claim", "--claim-id", "c-" + event, "--claim-type", "decision",
+            "--locator", url, "--stance", "supports", "--text", "Measurement completed for this event.", "--artifact-id", event)
+        ark("--action", "record-decision", "--decision-id", "d-" + event, "--status", "active", "--verdict", "positive",
+            "--title", "Record completed measurements", "--rationale", "The recorded scores describe the measured bytes.")
+        graph, decisions = Path(tmp) / "post-ceg.json", Path(tmp) / "post-decisions.json"
+        ark("--action", "export-ceg", "--output", str(graph))
+        ark("--action", "export-decisions", "--output", str(decisions))
+        hashes = validate_pair(graph, decisions)
+        for f in (graph, decisions):
+            (folder / f.name).write_bytes(f.read_bytes())
+    (folder / "measurement.json").write_text(json.dumps(dict(measurement, **hashes, url=url), indent=2) + "\n")
 
-    body = args.comment.read_text(encoding="utf-8")
-    sha = hashlib.sha256(body.encode()).hexdigest()
-    url = f"https://github.com/{args.repo}/issues/{args.issue}"
 
-    measurements = measure(args.comment)
-    print("=== 40/8 measurement (as-is, not chanced) ===")
-    for name, m in measurements.items():
-        print(f"{name:12s} exit={m['exit']} :: {m['signal']}")
-
-    kernel_record(args.comment, sha, url, measurements)
-    if args.post:
-        out = subprocess.run(
-            ["gh", "api", f"repos/{args.repo}/issues/{args.issue}/comments", "-X", "POST",
-             "-f", f"body={body}"],
-            capture_output=True, text=True, timeout=90)
-        if out.returncode != 0:
-            print("[post] FAILED — comment NOT posted (kernel record exists):", out.stderr.strip()[:200], file=sys.stderr)
-            return 1
-        posted = json.loads(out.stdout)
-        print(f"[post] {posted['html_url']}")
-    else:
-        print("[post] skipped (--post not given); record ready")
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("comment", type=Path)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--issue", required=True, type=int)
+    parser.add_argument("--post", action="store_true")
+    parser.add_argument("--ops-ref", default="origin/ops-state")
+    parser.add_argument("--process-map", type=Path, default=os.environ.get("ELEPHANT_PROCESS_MAP"))
+    parser.add_argument("--event", help="distinct publication identifier; defaults to the source body digest")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo) or args.issue < 1:
+        parser.error("invalid GitHub repository or issue")
+    source = args.comment.read_bytes()
+    thread = f"https://github.com/{args.repo}/issues/{args.issue}"
+    event = sha(json.dumps([args.repo, args.issue, args.event or sha(source)]).encode())
+    if not args.post:
+        print(json.dumps(measure(args.comment, args.ops_ref, args.process_map), indent=2))
+        return 0
+    marker = f"<!-- elephant:publication:{event} -->"
+    body = source.decode("utf-8") + "\n\n" + marker
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = Path(tmp) / "published.md"
+        payload.write_bytes(body.encode())
+        checked = measure(payload, args.ops_ref, args.process_map)
+        # The same gates and export validators run before any external write.
+        record(Path(tmp) / "preflight", event, thread, checked)
+    author = run(["gh", "api", "user", "--jq", ".login"], text=True).stdout.strip()
+    previous = [r for r in comments(lambda cmd: run(cmd, text=True), args.repo, args.issue)
+                if r["user"]["login"] == author and marker in r.get("body", "")]
+    if len(previous) > 1 or (previous and previous[0]["body"] != body):
+        raise ValueError("conflicting prior publication for the same event")
+    posted = previous[0] if previous else json.loads(run(
+        ["gh", "api", f"repos/{args.repo}/issues/{args.issue}/comments", "-X", "POST", "--input", "-"],
+        input=json.dumps({"body": body}).encode()).stdout)
+    if posted["body"] != body or posted["user"]["login"] != author:
+        raise ValueError("GitHub publication does not match the measured text or author")
+    record(ROOT / "bot" / "receipts" / "posts" / event, event, posted["html_url"], checked)
+    print(posted["html_url"])
     return 0
 
 

@@ -26,7 +26,7 @@ from fams.concurrency import (  # noqa: E402
 
 def test_core_imports_only_stdlib():
     import ast
-    allowed = {"__future__", "json", "pathlib", "sqlite3", "hashlib", "dataclasses", "typing", "os", "re", "threading", "copy"}
+    allowed = {"contextlib", "__future__", "json", "pathlib", "sqlite3", "hashlib", "dataclasses", "typing", "os", "re", "threading", "copy"}
     for path in Path(__file__).parent.glob("fams/*.py"):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
@@ -435,14 +435,14 @@ def test_fts_unicode_and_mixed_tokens():
     assert idx.search("缓存写入失败 123abc")[0]["ref"] == "z2"
 
 
-def test_fts_line_number_change_documented_limit():
-    # A changed line number in a stack trace changes the tokens -> AND query
-    # misses; the exact-lookup fallback is what catches it (documented limit).
+def test_fts_line_number_change_preserves_error_identity():
     idx = FailureIndex()
     sig = "FileNotFoundError: [Errno 2] No such file or directory, line 42"
     idx.add(sig, "guard", "kvnloo", "s0")
     assert idx.lookup(sig)  # exact lookup still recovers
-    assert idx.search("... line 43") == []  # known: token-AND recall limit
+    assert idx.search(sig.replace("42", "43"))[0]["ref"] == "s0"
+    assert not idx.search(sig.replace("Errno 2", "Errno 3").replace("42", "43"))
+    assert not idx.search("... line 43")
 
 
 def test_tombstones_survive_torn_tail_append(tmp_path):

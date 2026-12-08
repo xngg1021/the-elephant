@@ -1,0 +1,4 @@
+{
+  "detached-write": {"finding": "P2-04", "source": "proto/fams/concurrency.py"},
+  "stack-line": {"finding": "P3-01", "source": "proto/fams/index.py"}
+}

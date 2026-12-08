@@ -31,8 +31,13 @@ try:
 except ImportError:
     from decisions import PacketStatus, is_decided
 
+try:
+    from . import operations
+except ImportError:
+    import operations
+
 UPSTREAM = "NousResearch/hermes-agent"
-PRIVATE_REPO = "c0wb0yp0tat0/the-elephant"
+PRIVATE_REPO = operations.LOCAL_REPO
 ROOT = Path(__file__).resolve().parents[1]
 BATCHES_DIR = ROOT / "bot" / "batches"
 STATE_PATH = ROOT / "bot" / "batch-state.json"
@@ -67,16 +72,7 @@ def now_utc() -> str:
 
 
 def _comments_all(repo: str, number: int) -> list[dict]:
-    """All comments for an issue — paginated (per_page=100) until exhausted."""
-    items, page = [], 1
-    while True:
-        out = _run(["gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100&page={page}"])
-        batch = json.loads(out.stdout)
-        items.extend(batch)
-        if len(batch) < 100 or page >= 10:
-            break
-        page += 1
-    return items
+    return operations.comments(_run, repo, number)
 
 
 def _label_names(issue: dict) -> set:
@@ -108,7 +104,10 @@ def fetch_issue(number: int) -> dict:
         "updated_at": issue["updated_at"],
         "author": (issue.get("user") or {}).get("login", "unknown"),
         "body": (issue.get("body") or "")[:8000],
-        "comment_count": len(comments),
+        "comment_count": issue.get("comments", len(comments)),
+        "comments_read": len(comments),
+        "comments_complete": len(comments) == issue.get("comments", len(comments)),
+        "comment_high_water": comments[-1].get("id") if comments else None,
         "last_comment": (comments[-1].get("body") or "")[:500] if comments else "",
         "last_comment_user": (comments[-1].get("user") or {}).get("login", "") if comments else "",
         "html_url": issue["html_url"],
@@ -116,11 +115,43 @@ def fetch_issue(number: int) -> dict:
 
 
 _REPRO_SECTION = re.compile(
-    r"#{1,4}\s*(steps? to reproduce|reproduction|repro\b|expected behavior|actual behavior)", re.I)
+    r"#{1,4}\s*(steps? to reproduce|reproduction|repro\b)", re.I)
 _PR_CLOSE = re.compile(r"(close[sd]?|fixe[sd]?)\s+#\d+|/pull/", re.I)
 
 
-def assess(issue: dict) -> dict:
+def verified_outcome(number):
+    directory = ROOT / "bot" / "receipts" / "verified" / UPSTREAM / str(number)
+    if not (directory / "receipt.json").is_file():
+        return {}
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from kernel.merge_receipt import verify, sha
+    receipt = verify(ROOT, directory)
+    bound = any(c.get("subject") == f"{UPSTREAM}#{number}" for c in receipt["cases"].values())
+    if not bound:
+        raise ValueError(f"receipt does not cover {UPSTREAM}#{number}")
+    result = {"reproduction_verified": True, "delivery_verified": False}
+    delivery = directory / "delivery.json"
+    if delivery.exists():
+        doc = json.loads(delivery.read_bytes())
+        tag = doc["tag"]
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", tag):
+            raise ValueError("invalid release tag")
+        commit = _run(["git", "-C", str(ROOT), "rev-parse", f"refs/tags/{tag}^{{commit}}"]).stdout.strip()
+        path = Path(doc["artifact"])
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError("invalid deliverable path")
+        artifact = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{commit}:{path.as_posix()}"])
+        _run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", receipt["candidate"], commit])
+        checked = [v["source_sha256"] for v in receipt["cases"].values() if v.get("subject") == f"{UPSTREAM}#{number}"]
+        if (sha(artifact) != doc["sha256"] or doc["sha256"] not in checked
+                or doc["receipt_sha256"] != sha((directory / "receipt.json").read_bytes())):
+            raise ValueError("release bytes do not match the verified receipt")
+        result["delivery_verified"] = True
+    return result
+
+
+def assess(issue: dict, evidence=None) -> dict:
     """Produce the conversion packet fields for one issue/PR.
 
     Facts first, heuristics last, and the recommendation is a gate for the
@@ -170,7 +201,11 @@ def assess(issue: dict) -> dict:
         "priority": issue.get("priority", "unset"),
         "fix_shape": shape,
         "stack_heavy": stack_heavy,
-        "plugin_ready": kind == "issue" and has_repro,
+        "candidate": recommendation == "plugin land",
+        "plugin_ready": bool(evidence and evidence.get("delivery_verified")),
+        "repro_section_present": has_repro,
+        "reproduction_verified": bool(evidence and evidence.get("reproduction_verified")),
+        "delivery_verified": bool(evidence and evidence.get("delivery_verified")),
         "has_repro": has_repro,
         "has_patch_hint": pr_close_hint,
         "recommendation": (
@@ -186,13 +221,16 @@ def render_batch(packets: list[dict], generated_at: str) -> str:
         f"**{len(packets)} packet(s)** prepared for human review. No credit taken: each packet names its author.",
         "",
     ]
+    lines.extend([f"Reported reproduction sections: {sum(bool(p.get('repro_section_present')) for p in packets)}. "
+                  f"Verified reproductions: {sum(bool(p.get('reproduction_verified')) for p in packets)}. "
+                  f"Verified deliveries: {sum(bool(p.get('delivery_verified')) for p in packets)}.", ""])
     for p in packets:
         lines += [
-            f"## #{p['number']} — {p['title']}",
+            f"## #{p['number']} — {operations.public_text(p['title'])}",
             "",
-            f"- Author: **{p['author']}** · Labels: {', '.join(p['labels']) or 'none'}",
-            f"- Fix shape: {p['fix_shape']}",
-            f"- Stack-heavy: {'yes' if p['stack_heavy'] else 'no'} · Repro: {'yes' if p['has_repro'] else 'no'} · Patch hint: {'yes' if p['has_patch_hint'] else 'no'}",
+            f"- Author: **{operations.public_text(p['author'])}** · Labels: {', '.join(map(operations.public_text, p['labels'])) or 'none'}",
+            f"- Fix shape: {operations.public_text(p['fix_shape'])}",
+            f"- Stack-heavy: {'yes' if p['stack_heavy'] else 'no'} · Reproduction section: {'yes' if p['has_repro'] else 'no'} · Patch hint: {'yes' if p['has_patch_hint'] else 'no'}",
             f"- **Recommendation: {p['recommendation']}**",
             "",
         ]
@@ -207,7 +245,7 @@ def render_batch(packets: list[dict], generated_at: str) -> str:
         "/packet <issue-number> hold",
         "```",
         "",
-        "@c0wb0yp0tat0",
+        f"@{operations.OWNER}",
     ]
     return "\n".join(lines)
 
@@ -225,14 +263,14 @@ def render_issue_body(packets: list[dict], generated_at: str, batch_rel: str) ->
         f"**{len(packets)} packet(s)** prepared for human review. Full packet details: "
         f"`{batch_rel}` (this repo).",
         "",
-        "| # | issue | author | recommendation |",
-        "|---|---|---|---|",
+        "| # | issue | type / priority | author | recommendation |",
+        "|---|---|---|---|---|",
     ]
     for p in packets:
         title = p["title"]
         if len(title) > 72:
             title = title[:69] + "..."
-        lines.append(f"| {p['number']} | {title} | {p.get('kind', 'issue')} {p.get('priority', '')} | {p['author']} | {p['recommendation']} |")
+        lines.append(f"| {p['number']} | {operations.public_text(title)} | {p.get('kind', 'issue')} {p.get('priority', '')} | {operations.public_text(p['author'])} | {p['recommendation']} |")
     lines += [
         "",
         "To act on a packet, comment on this issue:",
@@ -243,7 +281,7 @@ def render_issue_body(packets: list[dict], generated_at: str, batch_rel: str) ->
         "/packet <issue-number> hold",
         "```",
         "",
-        "@c0wb0yp0tat0",
+        f"@{operations.OWNER}",
     ]
     body = "\n".join(lines)
     # Defense in depth: never exceed the GitHub body cap.
@@ -291,9 +329,7 @@ def main() -> int:
             "repo:NousResearch/hermes-agent is:open label:tool/memory",
             "repo:NousResearch/hermes-agent is:open label:area/compression",
         ]:
-            out = _run(["gh", "api", "search/issues", "--method", "GET", "-f", f"q={q}",
-                        "-f", "per_page=100", "-f", "page=1", "--jq", ".items | map(.number)"])
-            search.update(json.loads(out.stdout or "[]"))
+            search.update(operations.search(_run, q))
         numbers = sorted(set(tracked) | search)
 
     packets = []
@@ -308,7 +344,7 @@ def main() -> int:
             continue
         if issue["state"] != "open":
             continue
-        packet = assess(issue)
+        packet = assess(issue, verified_outcome(number))
         packets.append(packet)
         state["processed"][key] = {"status": PacketStatus.PREPARED.value, "prepared_at": now_utc(), "packet": packet}
 
@@ -354,7 +390,7 @@ def main() -> int:
             issue_body = render_issue_body(packets, generated_at, f"bot/batches/batch-{stamp}.md")
             out = _run(["gh", "api", f"repos/{PRIVATE_REPO}/issues", "-X", "POST",
                         "-f", f"title=Conversion batch — {generated_at[:10]}", "-f", f"body={issue_body}",
-                        "-f", "assignees[]=c0wb0yp0tat0"])
+                        "-f", f"assignees[]={operations.OWNER}"])
             issue = json.loads(out.stdout)
             reuse = issue["number"]
             print(f"[batch issue: {issue['html_url']}]")

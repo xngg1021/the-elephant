@@ -21,6 +21,8 @@ import re
 import shutil
 
 import markdown
+import bleach
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".github",
@@ -111,13 +113,21 @@ def rewrite_links(body: str) -> str:
     return re.sub(r'href="([^"]+)"', fix, body)
 
 
+def safe_fragment(body):
+    return bleach.clean(body, tags=set(bleach.sanitizer.ALLOWED_TAGS) | {
+        "p", "pre", "code", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+        "table", "thead", "tbody", "th", "td", "tr", "hr", "br", "img", "del",
+    }, attributes={"a": ["href", "title"], "img": ["src", "alt", "title"]},
+        protocols={"https", "http", "mailto"}, strip=True)
+
+
 def render_markdown(path: Path, rel: Path, out: Path) -> None:
     text = path.read_text(encoding="utf-8")
     # No whole-doc pre-escape: sources are repo-trusted, and pre-escaping
     # double-escapes fenced code and breaks '>' blockquotes. Untrusted
     # upstream fields are escaped at the source (backlog_watch.render_markdown).
     body = markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists"])
-    body = rewrite_links(body)
+    body = safe_fragment(rewrite_links(body))
     target = out / rel.with_suffix(".html")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(page(title_for(text, path.stem), body, rel), encoding="utf-8")
@@ -132,10 +142,10 @@ def render_text(path: Path, rel: Path, out: Path) -> None:
 
 
 def copy_static_html(path: Path, rel: Path, out: Path) -> None:
-    """Pre-rendered twins and the hand-written hub pass through verbatim."""
     target = out / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(path.read_bytes())
+    fragment = safe_fragment(path.read_text(encoding="utf-8"))
+    target.write_text(page(path.stem, fragment, rel), encoding="utf-8")
 
 
 def render_dir_indexes(ledger: Path, out: Path) -> int:
@@ -152,12 +162,12 @@ def render_dir_indexes(ledger: Path, out: Path) -> int:
                 continue
             if child.is_dir():
                 if any(child.rglob("*.html")):
-                    items.append(f'<li><a href="{child.name}/index.html">{child.name}/</a><span class="kind">folder</span></li>')
+                    items.append(f'<li><a href="{quote(child.name)}/index.html">{html.escape(child.name)}/</a><span class="kind">folder</span></li>')
             elif child.suffix == ".html":
                 label = child.stem
-                items.append(f'<li><a href="{child.name}">{label}</a><span class="kind">page</span></li>')
+                items.append(f'<li><a href="{quote(child.name)}">{html.escape(label)}</a><span class="kind">page</span></li>')
             elif child.suffix == ".png":
-                items.append(f'<li><a href="{child.name}">{child.name}</a><span class="kind">image</span></li>')
+                items.append(f'<li><a href="{quote(child.name)}">{html.escape(child.name)}</a><span class="kind">image</span></li>')
         body = f"<h1>{html.escape(rel_dir.as_posix())}/</h1><ul class=\"dirlist\">" + "".join(items) + "</ul>"
         target_dir.mkdir(parents=True, exist_ok=True)
         (target_dir / "index.html").write_text(page(rel_dir.as_posix(), body, rel_dir / "index.html"), encoding="utf-8")
@@ -172,13 +182,17 @@ def main() -> int:
     args = ap.parse_args()
     ledger = (args.ledger or ROOT).resolve()
     out = (args.out or (ROOT / "_site")).resolve()
+    if out == ledger or out in ledger.parents:
+        raise ValueError("the output directory must not contain the source ledger")
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     count = 0
     for path in sorted(ledger.rglob("*")):
         rel = path.relative_to(ledger)
-        if any(part in SKIP_DIRS for part in path.parts) or rel.as_posix() in SKIP_FILES or not path.is_file():
+        if path.is_symlink() or out in path.parents or not path.resolve().is_relative_to(ledger):
+            continue
+        if any(part in SKIP_DIRS for part in rel.parts) or rel.as_posix() in SKIP_FILES or not path.is_file():
             continue
         if path.suffix == ".md":
             render_markdown(path, rel, out)
@@ -186,7 +200,11 @@ def main() -> int:
         elif path.suffix in TEXT_EXTS:
             render_text(path, rel, out)
             count += 1
-        elif path.suffix == ".html":
+        elif path.suffix == ".png":
+            target = out / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        elif path.suffix == ".html" and not path.with_suffix(".md").exists():
             copy_static_html(path, rel, out)
             count += 1
     count += render_dir_indexes(ledger, out)

@@ -1,0 +1,34 @@
+name: Merge receipts
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  merge-receipt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify merged behavior and withdrawn-fix controls
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          MERGE: ${{ github.sha }}
+        run: |
+          python kernel/merge_receipt.py --base "$BASE" --candidate "$CANDIDATE" --merge "$MERGE" --out "$RUNNER_TEMP/receipt"
+          python kernel/merge_receipt.py --verify --out "$RUNNER_TEMP/receipt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merge-receipt-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 90
+      - name: Check final ledger export files
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/ledger" origin/ops-state
+          pip install -q academic-research-kernel==3.1.0
+          python kernel/exports.py "$RUNNER_TEMP/ledger"

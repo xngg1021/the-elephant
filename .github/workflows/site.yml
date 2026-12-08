@@ -1,39 +1,50 @@
 name: site
 on:
-  push:
-    branches: [main, ops-state]
+  workflow_call:
+    inputs:
+      engine_sha: {type: string, required: true}
+      ledger_sha: {type: string, required: true}
   workflow_dispatch:
+    inputs:
+      engine_sha: {type: string, required: true}
+      ledger_sha: {type: string, required: true}
 permissions:
   contents: read
   pages: write
   id-token: write
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: github-pages
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
-      - name: Ledger checkout — ops-state (site content)
-        uses: actions/checkout@v4
-        with:
-          ref: ops-state
-          path: _ops_state
-          fetch-depth: 1
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve immutable publication inputs
+        env:
+          ENGINE_SHA: ${{ inputs.engine_sha }}
+          LEDGER_SHA: ${{ inputs.ledger_sha }}
+        run: |
+          set -euo pipefail
+          [[ $ENGINE_SHA =~ ^[0-9a-f]{40}$ && $LEDGER_SHA =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$ENGINE_SHA" origin/main
+          git merge-base --is-ancestor "$LEDGER_SHA" origin/ops-state
+          git checkout --detach "$ENGINE_SHA"
+          git worktree add --detach _ops_state "$LEDGER_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Render site (engine renderer, ops-state content, _site only)
-        run: |
-          pip install -q markdown
+      - run: |
+          pip install -q Markdown bleach==6.2.0
           python3 render_site.py --ledger _ops_state --out _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
-      - name: Deploy
-        uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v4

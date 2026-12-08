@@ -1,41 +1,44 @@
-bot/backlog_watch.py
-bot/batch_prep.py
-bot/decisions.py
-bot/gate_post.py
-bot/README.md
-bot/record_digest.py
-bot/test_bot_gate.py
-conversions/54572-fuzzy-guard/fuzzy_guard_core.py
-conversions/54572-fuzzy-guard/hermes_adapter.py
-conversions/54572-fuzzy-guard/__init__.py
-conversions/54572-fuzzy-guard/plugin.yaml
-conversions/54572-fuzzy-guard/test_fuzzy_guard.py
-conversions/54572-fuzzy-guard/test_hermes_host.py
-# Engine manifest — the exact set of files tracked on main (razor slice 1).
-# equal this list, and kernel/receipts.json must pin exactly this set minus
+# Exact engine tree. Pin every entry except the manifest and receipts.json.
 .github/workflows/backlog-watch.yml
+.github/workflows/merge-receipt.yml
 .github/workflows/pin-check.yml
 .github/workflows/site.yml
 .github/workflows/tests.yml
 .gitignore
-# itself and this file. Everything else (prose, snapshots, ledgers, site
+LICENSE
+README.md
+bot/README.md
+bot/backlog_watch.py
+bot/batch_prep.py
+bot/decisions.py
+bot/gate_post.py
+bot/operations.py
+bot/record_digest.py
+bot/test_bot_gate.py
+conversions/54572-fuzzy-guard/__init__.py
+conversions/54572-fuzzy-guard/fuzzy_guard_core.py
+conversions/54572-fuzzy-guard/hermes_adapter.py
+conversions/54572-fuzzy-guard/plugin.yaml
+conversions/54572-fuzzy-guard/test_fuzzy_guard.py
+conversions/54572-fuzzy-guard/test_hermes_host.py
+kernel/cases.json
 kernel/engine-manifest.txt
+kernel/exports.py
+kernel/historical.sh
+kernel/merge_receipt.py
+kernel/probes.py
 kernel/receipts.json
 kernel/run.sh
-LICENSE
-# One path per line. pin-check.yml enforces EXACT set equality: the tree must
-# output, bot runtime state) lives on ops-state / _site.
+proto/README.md
 proto/bench_index.py
+proto/fams/__init__.py
 proto/fams/authority.py
 proto/fams/concurrency.py
 proto/fams/derived.py
 proto/fams/guard.py
 proto/fams/host.py
 proto/fams/index.py
-proto/fams/__init__.py
 proto/fams/retrieval.py
-proto/README.md
 proto/test_proto.py
 pytest.ini
-README.md
 render_site.py

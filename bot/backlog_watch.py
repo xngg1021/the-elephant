@@ -41,8 +41,14 @@ except ImportError:
         normalize_packet_status,
     )
 
+try:
+    from . import operations
+except ImportError:
+    import operations
+
 UPSTREAM = "NousResearch/hermes-agent"
-PRIVATE_REPO = "c0wb0yp0tat0/the-elephant"
+PRIVATE_REPO = operations.LOCAL_REPO
+OWNER = operations.OWNER
 TRACKED = [143379, 141876, 54572, 72269, 116673, 118, 115, 116, 139606, 121543]
 SEARCHES = [
     "repo:NousResearch/hermes-agent is:open label:tool/memory",
@@ -78,28 +84,11 @@ def gh_json(args: list[str]):
 
 
 def search_numbers(query: str) -> list[int]:
-    nums = []
-    for page in (1, 2, 3):
-        out = _run(["gh", "api", "search/issues", "--method", "GET", "-f", f"q={query}",
-                    "-f", "per_page=100", "-f", f"page={page}", "--jq", ".items | map(.number)"])
-        batch = json.loads(out.stdout or "[]")
-        nums.extend(batch)
-        if len(batch) < 100:
-            break
-    return nums
+    return operations.search(_run, query)
 
 
 def _comments_all(repo: str, number: int) -> list[dict]:
-    """All comments for an issue — paginated (per_page=100) until exhausted."""
-    items, page = [], 1
-    while True:
-        out = _run(["gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100&page={page}"])
-        batch = json.loads(out.stdout)
-        items.extend(batch)
-        if len(batch) < 100 or page >= 10:
-            break
-        page += 1
-    return items
+    return operations.comments(_run, repo, number)
 
 
 def snapshot_issue(number: int) -> dict:
@@ -112,7 +101,9 @@ def snapshot_issue(number: int) -> dict:
         "state": issue["state"],
         "labels": sorted(label["name"] for label in issue.get("labels", [])),
         "updated_at": issue["updated_at"],
-        "comments": len(comments),
+        "comments": issue.get("comments", len(comments)),
+        "comments_read": len(comments),
+        "comments_complete": len(comments) == issue.get("comments", len(comments)),
         "last_comment_id": last["id"] if last else None,
         "last_comment_user": last["user"]["login"] if last else None,
         "last_comment_at": last["created_at"] if last else None,
@@ -182,6 +173,11 @@ def conditional_events(etag: str | None):
             key, value = line.split(":", 1)
             headers[key.lower()] = value.strip()
     events = json.loads(body) if status == 200 and body.strip() else []
+    page = 1
+    while status == 200 and len(events) == 100 * page:
+        page += 1
+        batch = gh_json([f"repos/{UPSTREAM}/events?per_page=100&page={page}"])
+        events.extend(batch)
     return status, headers.get("etag"), events
 
 
@@ -223,16 +219,18 @@ def verify() -> dict:
     log_dir.mkdir(parents=True, exist_ok=True)
     for name, cmd, cwd, needle in checks:
         try:
-            present = cwd.exists()
-        except OSError:
-            present = False
-        if not present:
-            receipts[name] = {"exit": None, "signal": "skipped (instrument not present on this host)"}
-            continue
-        out = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
-        (log_dir / f"{name}.log").write_text(out.stdout + out.stderr, encoding="utf-8")
-        line = next((ln for ln in (out.stdout + out.stderr).splitlines() if needle in ln), "")
-        receipts[name] = {"exit": out.returncode, "signal": line.strip()}
+            out = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
+            log = out.stdout + out.stderr
+            code = out.returncode
+        except (OSError, subprocess.TimeoutExpired) as err:
+            log, code = str(err), None
+        data = log.encode()
+        digest = hashlib.sha256(data).hexdigest()
+        folder = log_dir / "logs"
+        folder.mkdir(exist_ok=True)
+        (folder / (digest + ".log")).write_bytes(data)
+        line = next((line for line in log.splitlines() if needle in line), "")
+        receipts[name] = {"exit": code, "signal": line.strip(), "log_sha256": digest}
     return receipts
 
 
@@ -246,13 +244,13 @@ def render_markdown(digest: dict) -> str:
     for change in digest["changes"]:
         number = change["number"]
         url = f"https://github.com/{UPSTREAM}/issues/{number}"
-        esc = lambda v: html.escape(str(v or ""), quote=False)
+        esc = operations.public_text
         if change["type"] == "comments":
             lines.append(f"- [#{number}]({url}) comments {change['from']}→{change['to']} — **{esc(change.get('user'))}**: {esc(change.get('preview'))}")
         elif change["type"] == "state":
             lines.append(f"- [#{number}]({url}) state {change['from']} → {change['to']}")
         elif change["type"] == "labels":
-            lines.append(f"- [#{number}]({url}) labels {change['from']} → {change['to']}")
+            lines.append(f"- [#{number}]({url}) labels {esc(change['from'])} → {esc(change['to'])}")
         elif change["type"] == "new":
             lines.append(f"- [#{number}]({url}) new in scope: {esc(change.get('title'))}")
         elif change["type"] == "left_scope":
@@ -270,11 +268,13 @@ def render_markdown(digest: dict) -> str:
         card = json.loads(card_path.read_text(encoding="utf-8"))
         mech = card.get("mechanisms", {})
         kern = card.get("kernel", {})
+        count = mech.get("fired")
+        composition = f"{count}/{mech.get('required', 40)} fired" if isinstance(count, int) else "not measured for this digest"
         lines += [
             "",
             "## Verification card",
             "",
-            f"- 40/8 composition: **{mech.get('fired', 0)}/{mech.get('required', 40)} fired** (`{card.get('run_record', 'run-record.md')}`)",
+            f"- 40/8 composition: **{composition}**",
             f"- Kernel: CEG **{'valid' if kern.get('ceg_valid') else 'INVALID'}**, decisions **{'valid' if kern.get('decisions_valid') else 'INVALID'}** ({kern.get('decision_count')} decisions / {kern.get('event_count')} events)",
             f"- Digest sha256: `{card.get('digest_sha256', '')[:16]}…`",
         ]
@@ -282,7 +282,7 @@ def render_markdown(digest: dict) -> str:
         "",
         "*Read-only upstream. No comments, labels, closes, or assignments were written to NousResearch/hermes-agent. Human review required before any upstream action.*",
         "",
-        "@c0wb0yp0tat0",
+        f"@{OWNER}",
     ]
     return "\n".join(lines)
 
@@ -312,10 +312,34 @@ def save_state(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
+def publisher():
+    return os.environ.get("ELEPHANT_CONFIRMATION_AUTHOR") or (
+        "github-actions[bot]" if os.environ.get("GITHUB_ACTIONS") == "true" else OWNER)
+
+
+def find_watch_issue():
+    page = 1
+    while True:
+        issues = gh_json([f"repos/{PRIVATE_REPO}/issues?state=open&per_page=100&page={page}"])
+        for issue in issues:
+            if ("pull_request" not in issue and issue.get("user", {}).get("login") == publisher()
+                    and "<!-- elephant:watch-inbox -->" in (issue.get("body") or "")):
+                return issue["number"]
+        if len(issues) < 100:
+            return None
+        page += 1
+
+
+def notification_seen(number, marker):
+    issue = gh_json([f"repos/{PRIVATE_REPO}/issues/{number}"])
+    return any(c.get("user", {}).get("login") == publisher() and marker in (c.get("body") or "")
+               for c in [issue, *_comments_all(PRIVATE_REPO, number)])
+
+
 def create_issue(body: str) -> int:
     out = subprocess.run(
-        ["gh", "api", "repos/c0wb0yp0tat0/the-elephant/issues", "-X", "POST",
-         "-f", "title=Backlog watch — human review", "-f", f"body={body}", "-f", "assignees[]=c0wb0yp0tat0"],
+        ["gh", "api", f"repos/{PRIVATE_REPO}/issues", "-X", "POST",
+         "-f", "title=Backlog watch — human review", "-f", f"body={body}", "-f", f"assignees[]={OWNER}"],
         capture_output=True, text=True, timeout=90,
     )
     if out.returncode != 0:
@@ -325,7 +349,7 @@ def create_issue(body: str) -> int:
 
 def comment_issue(number: int, body: str) -> None:
     out = subprocess.run(
-        ["gh", "api", f"repos/c0wb0yp0tat0/the-elephant/issues/{number}/comments", "-X", "POST", "-f", f"body={body}"],
+        ["gh", "api", f"repos/{PRIVATE_REPO}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}"],
         capture_output=True, text=True, timeout=90,
     )
     if out.returncode != 0:
@@ -536,11 +560,11 @@ def scan_approvals(
     effective_consumed = set(consumed or ())
     if receipts_dir is not None:
         effective_consumed |= load_committed_approval_ids(receipts_dir)
-    comments = _comments_all("c0wb0yp0tat0/the-elephant", issue_number)
+    comments = _comments_all(PRIVATE_REPO, issue_number)
     approvals = []
     for c in comments:
         user = (c.get("user") or {}).get("login", "")
-        if user != "c0wb0yp0tat0":
+        if user != OWNER:
             continue
         if effective_consumed and c.get("id") in effective_consumed:
             continue
@@ -560,7 +584,7 @@ def scan_approvals(
     return approvals
 
 
-def parse_packet_comments(comments: list[dict], owner: str = "c0wb0yp0tat0") -> list[dict]:
+def parse_packet_comments(comments: list[dict], owner: str = OWNER) -> list[dict]:
     """Pull strict `/packet <issue> approve|stack|hold` commands from owner comments."""
     packets = []
     for c in comments:
@@ -576,33 +600,75 @@ def parse_packet_comments(comments: list[dict], owner: str = "c0wb0yp0tat0") -> 
     return packets
 
 
-def packet_confirmation_body(packet: dict, canonical_status: str) -> str:
-    return f"✅ `/packet {packet['number']} {packet['action']}` — recorded (status: **{canonical_status}**)."
+def packet_identity(packet):
+    return "{batch_issue}:{comment_id}:{command_index}:{number}".format(**packet)
 
 
-def packet_receipt_path(batch_issue: int, comment_id: int) -> Path:
-    return ROOT / "bot" / "receipts" / f"packet-confirmation-{batch_issue}-{comment_id}.json"
+def packet_confirmation_body(packet, canonical_status):
+    key = packet_identity(packet)
+    return (f"✅ `/packet {packet['number']} {packet['action']}` — recorded (status: **{canonical_status}**)."
+            f"\n\n<!-- elephant:packet:{PRIVATE_REPO}:{key} -->")
 
 
-def packet_confirmation_exists(batch_issue: int, body: str) -> bool:
-    return any((c.get("body") or "") == body for c in _comments_all(PRIVATE_REPO, batch_issue))
+def packet_receipt_path(batch_issue, comment_id, command_index=None, number=None):
+    suffix = "" if command_index is None else f"-{command_index}-{number}"
+    return ROOT / "bot" / "receipts" / f"packet-confirmation-{batch_issue}-{comment_id}{suffix}.json"
 
 
-def scan_packets(batch_state_path: Path, consumed: set[int] | None = None) -> list[dict]:
-    """Scan recorded batch issues (batch-state.json) for /packet commands."""
+def packet_confirmation_exists(batch_issue, body):
+    return any(c.get("user", {}).get("login") == publisher() and c.get("body") == body
+               for c in _comments_all(PRIVATE_REPO, batch_issue))
+
+
+def scan_packets(batch_state_path: Path, consumed=None):
     if not batch_state_path.exists():
         return []
-    st = json.loads(batch_state_path.read_text(encoding="utf-8"))
-    effective_consumed = set(consumed or ()) | load_committed_packet_ids(batch_state_path)
+    st = json.loads(batch_state_path.read_text())
     packets = []
-    for issue_no in (st.get("batches") or {}):
-        comments = _comments_all("c0wb0yp0tat0/the-elephant", int(issue_no))
-        for p in parse_packet_comments(comments):
-            if p["comment_id"] in effective_consumed:
-                continue
-            p["batch_issue"] = int(issue_no)
-            packets.append(p)
-    return packets
+    for batch in st.get("batches", {}):
+        for comment in _comments_all(PRIVATE_REPO, int(batch)):
+            commands = parse_packet_comments([comment], OWNER)
+            for ordinal, p in enumerate(commands):
+                p.update(batch_issue=int(batch), command_index=ordinal)
+                key = packet_identity(p)
+                record = st.get("processed", {}).get(str(p["number"]), {})
+                legacy = set(record.get("legacy_packet_comment_ids",
+                                        record.get("packet_comment_ids", [])))
+                legacy.add(record.get("packet_comment_id") if "packet_command_ids" not in record else None)
+                if key in record.get("packet_command_ids", []) or p["comment_id"] in legacy:
+                    continue
+                if len(commands) == 1 and p["comment_id"] in (consumed or ()):
+                    continue
+                packets.append(p)
+    return sorted(packets, key=lambda p: (p["comment_id"], p["command_index"], p["batch_issue"]))
+
+
+def apply_packet(p, batch_state_path, now):
+    bst = json.loads(batch_state_path.read_text())
+    row = bst.setdefault("processed", {}).setdefault(str(p["number"]), {})
+    key = packet_identity(p)
+    status = PACKET_ACTION_TO_STATUS[p["action"]].value
+    body = packet_confirmation_body(p, status)
+    path = packet_receipt_path(p["batch_issue"], p["comment_id"], p["command_index"], p["number"])
+    receipt = dict(p, command_id=key, publisher=publisher(), body_sha256=hashlib.sha256(body.encode()).hexdigest())
+    # A runner can lose its entire workspace between the POST and the Git push.
+    # The remote marker is checked even when the local pending file is absent.
+    if not packet_confirmation_exists(p["batch_issue"], body):
+        write_json(path, dict(receipt, status="pending"))
+        comment_issue(p["batch_issue"], body)
+    write_json(path, dict(receipt, status="posted"))
+    old = set(row.get("packet_comment_ids", []))
+    if row.get("packet_comment_id") is not None:
+        old.add(row["packet_comment_id"])
+    row.setdefault("legacy_packet_comment_ids", sorted(old) if "packet_command_ids" not in row else [])
+    row["packet_command_ids"] = sorted(set(row.get("packet_command_ids", [])) | {key})
+    # An older confirmation recovered after a new decision must not change the latest status.
+    previous = (row.get("packet_comment_id", -1), row.get("packet_command_index", -1))
+    if (p["comment_id"], p["command_index"]) >= previous:
+        row.update(status=status, decided_at=now, decided_by=OWNER,
+                   packet_comment_id=p["comment_id"], packet_command_index=p["command_index"])
+    row["packet_comment_ids"] = sorted(old | {p["comment_id"]})
+    write_json(batch_state_path, bst)
 
 
 def post_upstream_comment(number: int, body: str) -> dict:
@@ -664,6 +730,11 @@ def main(argv: list[str] | None = None) -> int:
             write_json(args.receipts_file, receipts)
         else:
             print(json.dumps(receipts, indent=2, sort_keys=True))
+        try:
+            operations.validate_instruments(receipts, ROOT / "bot" / "receipts")
+        except (OSError, ValueError) as err:
+            print(err, file=sys.stderr)
+            return 1
         return 0
 
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)).date().isoformat()
@@ -688,21 +759,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.dispatch_bench:
         subprocess.run(["gh", "workflow", "run", "full-seat-battery.yml", "--repo", "c0wb0yp0tat0/hermes-agent", "--ref", "main"], check=True, timeout=90)
 
-    status, etag, events = conditional_events(state.get("etag"))
     if args.replay_events:
+        status, etag = 200, None
         events = json.loads(args.replay_events.read_text(encoding="utf-8"))
-        status = 200
+    else:
+        status, etag, events = conditional_events(state.get("etag"))
     if not args.replay_events and status not in (200, 304):
         print(f"[events API status {status}] aborting; state not saved", file=sys.stderr)
         return 3
     seen = set(state.get("seen_event_ids", []))
     current_items = dict(previous_items)
+    high_water = state.get("event_high_water")
+    gap = bool(status == 200 and high_water and all(str(e["id"]) != high_water for e in events))
+    if gap and not baseline:
+        # The GitHub Events API has a finite retention horizon. Reconcile the complete
+        # tracked snapshot before advancing, and report the lost historical coverage.
+        current_items = snapshot(sorted(scope))
+        changes.extend(diff(previous_items, current_items))
 
     if baseline:
         current_items = snapshot(sorted(scope))
         for event in events:
             seen.add(event["id"])
-    else:
+    elif not gap:
         touched = {}
         for event in events:
             if event["id"] in seen:
@@ -767,15 +846,23 @@ def main(argv: list[str] | None = None) -> int:
                 [sys.executable, str(ROOT / "bot" / "record_digest.py"), str(args.out / "latest.json"), str(ROOT / "bot" / "receipts")],
                 check=True, timeout=300,
             )
-        body = render_markdown(digest)
+        notification_id = hashlib.sha256(json.dumps(
+            [PRIVATE_REPO, baseline, current_items, sorted(str(e["id"]) for e in events if e["id"] not in set(state.get("seen_event_ids", [])))],
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        marker = f"<!-- elephant:watch:{notification_id} -->"
+        body = render_markdown(digest) + "\n" + marker
         write_text(args.out / "latest.md", body)
         report_path = write_report(digest, body)  # Leg A: report lands in the repo
         if not args.no_issue:
             if state.get("issue_number") is None:
-                state["issue_number"] = create_issue(body)
+                state["issue_number"] = find_watch_issue() or create_issue(body + "\n<!-- elephant:watch-inbox -->")
+                number = state["issue_number"]
+                if not notification_seen(number, marker):
+                    comment_issue(number, body)
                 state["last_posted_digest_sha"] = digest_sha
             elif state.get("last_posted_digest_sha") != digest_sha:
-                comment_issue(state["issue_number"], body)
+                if not notification_seen(state["issue_number"], marker):
+                    comment_issue(state["issue_number"], body)
                 state["last_posted_digest_sha"] = digest_sha
             else:
                 print("[issue] digest already posted; skipping duplicate comment")
@@ -863,71 +950,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.approve or args.packets:
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         batch_state_path = ROOT / "bot" / "batch-state.json"
-        consumed_packets = (
-            set(state.get("consumed_packet_ids", []))
-            | load_committed_packet_ids(batch_state_path)
-        )
-        for p in scan_packets(batch_state_path, consumed_packets):
-            bst = json.loads(batch_state_path.read_text(encoding="utf-8")) if batch_state_path.exists() else {}
-            key = str(p["number"])
-            proc = bst.setdefault("processed", {}).setdefault(key, {})
-            canonical_status = PACKET_ACTION_TO_STATUS[p["action"]].value
-            proc["status"] = canonical_status
-            proc["decided_at"] = now
-            proc["decided_by"] = "c0wb0yp0tat0"
-            prev_ids: set[int] = set()
-            existing_cid = proc.get("packet_comment_id")
-            if isinstance(existing_cid, int) and not isinstance(existing_cid, bool):
-                prev_ids.add(existing_cid)
-            existing_cids = proc.get("packet_comment_ids")
-            if isinstance(existing_cids, list):
-                prev_ids.update(
-                    item for item in existing_cids if isinstance(item, int) and not isinstance(item, bool)
-                )
-            if isinstance(p["comment_id"], int) and not isinstance(p["comment_id"], bool):
-                prev_ids.add(p["comment_id"])
-            proc["packet_comment_id"] = p["comment_id"]
-            proc["packet_comment_ids"] = sorted(prev_ids)
-            body = packet_confirmation_body(p, canonical_status)
-            receipt = packet_receipt_path(p["batch_issue"], p["comment_id"])
-            pending = False
-            if receipt.exists():
-                try:
-                    pending = json.loads(receipt.read_text(encoding="utf-8")).get("status") == "pending"
-                except (OSError, json.JSONDecodeError):
-                    pending = False
-            if pending and packet_confirmation_exists(p["batch_issue"], body):
-                # Crash-after-post: the confirmation is already visible upstream.
-                # Promote without re-posting, then persist the durable ids.
-                write_json(receipt, {"status": "posted", "batch_issue": p["batch_issue"],
-                                     "packet_comment_id": p["comment_id"],
-                                     "body_sha256": hashlib.sha256(body.encode()).hexdigest()})
-                write_json(batch_state_path, bst)
-                print(f"[packet #{p['number']}] {p['action']} ({canonical_status}) recorded (comment {p['comment_id']})")
-                consumed_packets.add(p["comment_id"])
-                continue
-            # Fresh or reconciliation-retry: the confirmation is not visible
-            # upstream yet, so a pending receipt means the post never landed —
-            # retry it. Durable ids are persisted only after the confirmation
-            # posts or is observed (write-after-confirm, F4).
-            if not pending:
-                write_json(receipt, {"status": "pending", "batch_issue": p["batch_issue"],
-                                     "packet_comment_id": p["comment_id"],
-                                     "body_sha256": hashlib.sha256(body.encode()).hexdigest()})
-            comment_issue(p["batch_issue"], body)
-            write_json(batch_state_path, bst)
-            write_json(receipt, {"status": "posted", "batch_issue": p["batch_issue"],
-                                 "packet_comment_id": p["comment_id"],
-                                 "body_sha256": hashlib.sha256(body.encode()).hexdigest()})
-            print(f"[packet #{p['number']}] {p['action']} ({canonical_status}) recorded (comment {p['comment_id']})")
-            consumed_packets.add(p["comment_id"])
-        state["consumed_packet_ids"] = sorted(consumed_packets)
+        consumed_packets = set(state.get("consumed_packet_ids", []))
+        for packet in scan_packets(batch_state_path, consumed_packets):
+            apply_packet(packet, batch_state_path, now)
+            consumed_packets.add(packet["comment_id"])
+        state["consumed_packet_ids"] = sorted(consumed_packets | load_committed_packet_ids(batch_state_path))
 
     state["items"] = current_items
     state["watch_numbers"] = sorted(scope)
     state["baseline_at"] = baseline_at
     state["etag"] = etag or state.get("etag")
-    state["seen_event_ids"] = sorted(seen)[-1000:]
+    state["seen_event_ids"] = sorted(seen, key=lambda x: int(x) if str(x).isdigit() else 0)[-1000:]
+    if events:
+        state["event_high_water"] = str(events[0]["id"])
+    state["event_coverage"] = "snapshot reconciled; older events unavailable" if gap else "complete within available window"
+    state["search_complete"] = True
     state["search_numbers"] = sorted(search_nums)
     state["last_digest"] = digest_sha
     save_state(args.state, state)

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: backlog-watch-${{ github.ref }}
+  group: backlog-watch-ledger
   cancel-in-progress: false
 jobs:
   verify:
@@ -64,24 +64,31 @@ jobs:
           KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/hermes-memory-chain/memory-chain
         run: python3 -m pytest proto conversions/54572-fuzzy-guard bot -q --no-header -p no:cacheprovider
       - name: Run read-only verification instruments
+        if: ${{ !cancelled() }}
         env:
           ELEPHANT_READ_RESTORE_KIT: ${{ github.workspace }}/portable-instrument-kit/kit
           ELEPHANT_ENFORCEMENT_KIT: ${{ github.workspace }}/enforcement-evidence/kit/wasm
           KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/hermes-memory-chain/memory-chain
+        run: python3 bot/backlog_watch.py --verify-only --receipts-file /tmp/verify-receipts.json
+      - name: Collect instrument logs
+        if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          python3 bot/backlog_watch.py --verify-only --receipts-file /tmp/verify-receipts.json
-          mkdir -p /tmp/verify-bundle/logs
-          cp /tmp/verify-receipts.json /tmp/verify-bundle/verify-receipts.json
-          cp bot/receipts/*.log /tmp/verify-bundle/logs/ 2>/dev/null || true
-      - name: Upload verify receipts
-        uses: actions/upload-artifact@v4
+          mkdir -p /tmp/verify-bundle
+          cp /tmp/verify-receipts.json /tmp/verify-bundle/
+          cp -R bot/receipts/logs /tmp/verify-bundle/
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: verify-receipts
           path: /tmp/verify-bundle
-          retention-days: 1
+          if-no-files-found: error
+          retention-days: 7
   watch:
     needs: verify
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    outputs:
+      ledger_sha: ${{ steps.persist.outputs.ledger_sha }}
+      changed: ${{ steps.persist.outputs.changed }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -94,80 +101,75 @@ jobs:
         with:
           ref: ops-state
           path: _ops_state
-      - name: Restore watch state
-        uses: actions/cache@v4
-        with:
-          path: bot/state.json
-          key: backlog-watch-state-${{ github.run_id }}
-          restore-keys: |
-            backlog-watch-state-
-      - name: Restore batch-state from the ops-state ledger
+      - name: Restore state, decisions and posting receipts from Git
         run: |
-          python3 - <<'PY'
-          import pathlib
-          src = pathlib.Path("_ops_state/bot/batch-state.json")
-          dst = pathlib.Path("bot/batch-state.json")
-          if src.exists():
-              dst.write_bytes(src.read_bytes())
-          elif not dst.exists():
-              dst.write_text("{}\n", encoding="utf-8")
-          PY
-      - name: Download verify receipts
-        uses: actions/download-artifact@v4
+          set -eu
+          for path in state.json batch-state.json receipts; do
+            if test -e "_ops_state/bot/$path"; then cp -a "_ops_state/bot/$path" bot/; fi
+          done
+      - uses: actions/download-artifact@v4
         with:
           name: verify-receipts
           path: /tmp/verify-bundle
-      - name: Stage verify receipts
+      - name: Preserve this run's observations
         run: |
-          set -euo pipefail
+          set -eu
+          receipt="bot/receipts/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          mkdir -p bot/receipts/runs bot/receipts/logs
           cp /tmp/verify-bundle/verify-receipts.json /tmp/verify-receipts.json
+          cp /tmp/verify-receipts.json "$receipt"
+          cp -a /tmp/verify-bundle/logs/. bot/receipts/logs/
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install academic-research-kernel
         run: pip install -q academic-research-kernel==3.1.0 pytest markdown
       - name: Watch backlog and repo-local packets
+        if: ${{ needs.verify.result == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LEG_B: "0"
+          ELEPHANT_CONFIRMATION_AUTHOR: github-actions[bot]
           ARK: academic-research-kernel
           ELEPHANT_READ_RESTORE_KIT: ${{ github.workspace }}/portable-instrument-kit/kit
           ELEPHANT_ENFORCEMENT_KIT: ${{ github.workspace }}/enforcement-evidence/kit/wasm
           KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/hermes-memory-chain/memory-chain
         run: python3 bot/backlog_watch.py --state bot/state.json --receipts-file /tmp/verify-receipts.json --record --packets
-      - name: Sync ledger artifacts into the ops-state checkout
-        run: |
-          python3 - <<'PY'
-          import pathlib, shutil
-          src = pathlib.Path("bot")
-          dst = pathlib.Path("_ops_state/bot")
-          dst.mkdir(parents=True, exist_ok=True)
-          for name in ("state.json", "batch-state.json"):
-              (dst / name).write_bytes((src / name).read_bytes())
-          for sub in ("receipts", "outbox", "reports", "batches"):
-              sub_src = src / sub
-              if sub_src.exists():
-                  shutil.copytree(sub_src, dst / sub, dirs_exist_ok=True)
-          PY
-      - name: Commit ledger to ops-state (main stays clean)
+      - name: Persist operational state and logs
+        if: ${{ !cancelled() }}
+        id: persist
         run: |
           set -euo pipefail
           git -C _ops_state config user.name "github-actions[bot]"
           git -C _ops_state config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C _ops_state add bot/
-          if git -C _ops_state diff --cached --quiet; then
-            echo "No digest or receipt changes to commit."
-            exit 0
-          fi
-          git -C _ops_state commit -m "chore(bot): backlog watch digest"
-          for attempt in 1 2 3; do
-            git -C _ops_state pull --rebase --autostash origin ops-state
-            if git -C _ops_state push origin HEAD:ops-state; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "git push failed on attempt ${attempt}; retrying after rebase..." >&2
-              sleep $((attempt * 3))
+          mkdir -p _ops_state/bot
+          for path in state.json batch-state.json receipts outbox reports batches; do
+            if test -e "bot/$path"; then
+              cp -a "bot/$path" _ops_state/bot/
+              git -C _ops_state add -f -- "bot/$path"
             fi
           done
-          echo "git push failed after 3 rebase attempts" >&2
-          exit 1
+          if git -C _ops_state diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git -C _ops_state commit -m "Record backlog observations for run $GITHUB_RUN_ID"
+            for attempt in 1 2 3; do
+              git -C _ops_state pull --rebase --autostash origin ops-state
+              if git -C _ops_state push origin HEAD:ops-state; then break; fi
+              test "$attempt" -lt 3
+              sleep "$((attempt * 3))"
+            done
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ledger_sha=$(git -C _ops_state rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: [verify, watch]
+    if: ${{ needs.verify.result == 'success' && needs.watch.outputs.changed == 'true' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/site.yml
+    with:
+      engine_sha: ${{ github.sha }}
+      ledger_sha: ${{ needs.watch.outputs.ledger_sha }}
