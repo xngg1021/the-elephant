@@ -12,6 +12,7 @@ pinned checkout of `NousResearch/hermes-agent` (pointed to by
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -268,6 +269,40 @@ def test_real_hermes_pre_tool_call_directive_dispatch(tmp_path, monkeypatch):
         plugins._reset_plugin_managers_for_tests()
 
 
+def _test_bash():
+    if os.name != "nt":
+        return shutil.which("bash") or pytest.fail("bash required for host transport")
+    return _git_bash(shutil.which("git.exe"))
+
+
+def test_fg05_portable_git(tmp_path):
+    bash = tmp_path / "Portable Git/bin/bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.touch()
+    for layout in ("cmd", "mingw64/bin", "clangarm64/bin"):
+        git = bash.parent.parent / layout / "git.exe"
+        git.parent.mkdir(parents=True)
+        git.touch()
+        assert Path(_git_bash(git)) == bash.resolve()
+
+
+def _git_bash(git) -> str:
+    roots = []
+    if git:
+        root = Path(git).resolve().parent.parent
+        if root.name.lower() in {"mingw32", "mingw64", "clangarm64", "usr"}:
+            root = root.parent
+        roots.append(root)
+    roots.extend(Path(os.environ[key]) / "Git" for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
+                 if os.environ.get(key))
+    for root in roots:
+        for subdir in ("bin", "usr/bin"):
+            bash = root / subdir / "bash.exe"
+            if bash.is_file():
+                return str(bash)
+    raise AssertionError("Git for Windows Bash required; cmd.exe and WSL are not compatible")
+
+
 class _LocalSubprocessEnv:
     """Minimal subprocess terminal backend for Hermes's real ShellFileOperations."""
 
@@ -281,16 +316,41 @@ class _LocalSubprocessEnv:
         timeout: Optional[int] = None,
         stdin_data: Optional[str] = None,
     ) -> dict[str, Any]:
+        bash = _test_bash()
+        env = os.environ.copy()
+        if os.name == "nt":
+            root = Path(bash).parent.parent
+            if root.name.lower() == "usr":
+                root = root.parent
+            env["PATH"] = str(root / "usr" / "bin") + os.pathsep + env.get("PATH", "")
         proc = subprocess.run(
-            command,
-            shell=True,
+            [bash, "-c", command],
+            env=env,
             cwd=cwd or self.cwd,
-            input=stdin_data,
-            text=True,
+            input=stdin_data.encode("utf-8") if stdin_data is not None else None,
             capture_output=True,
             timeout=timeout or 30,
         )
-        return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
+        try:
+            diagnostic = proc.stderr.decode("utf-8")
+        except UnicodeDecodeError:
+            diagnostic = proc.stderr.decode("cp936", "replace")
+        return {"output": proc.stdout.decode("utf-8", "replace") + diagnostic, "returncode": proc.returncode}
+
+
+def test_fg05_shell_transport(tmp_path):
+    work = tmp_path / "space \u8def\u5f84"
+    work.mkdir()
+    (work / "sample file").write_bytes(b"hello")
+    env = _LocalSubprocessEnv(str(work))
+    result = env.execute("test -n \"$BASH_VERSION\" && base64 < 'sample file'")
+    assert result["returncode"] == 0
+    assert result["output"].strip() == "aGVsbG8="
+
+
+def test_fg05_localized_stderr(tmp_path):
+    result = _LocalSubprocessEnv(str(tmp_path)).execute(r"printf '\264\355\316\363' >&2; exit 7")
+    assert result == {"returncode": 7, "output": "\u9519\u8bef"}
 
 
 def test_real_hermes_end_to_end_patch_execution(tmp_path, monkeypatch):
@@ -403,18 +463,18 @@ def test_real_hermes_end_to_end_patch_execution(tmp_path, monkeypatch):
 
         # --- Case B: control — exact match applies via real Hermes patch_replace ---
         exact_file = tmp_path / "case_b.py"
-        exact_file.write_text(original_a2, encoding="utf-8")
-        status, msg, res = _run_gated_patch(
-            ops,
-            {
-                "path": str(exact_file),
-                "old_string": "        audit_log(request.user_id)\n",
-                "new_string": "        audit_log(request.user_id, strict=True)\n",
-            },
-        )
-        assert status == "applied" and msg is None
-        assert res is not None and res.success is True and res.error is None
-        assert "audit_log(request.user_id, strict=True)" in exact_file.read_text(encoding="utf-8")
+        for eol in ("\n", "\r\n"):
+            original = original_a2.replace("\n", eol)
+            exact_file.write_bytes(original.encode("utf-8"))
+            old = "        audit_log(request.user_id)" + eol
+            new = "        audit_log(request.user_id, strict=True)" + eol
+            assert original.count(old) == 1
+            status, msg, res = _run_gated_patch(
+                ops, {"path": str(exact_file), "old_string": old, "new_string": new},
+            )
+            assert status == "applied" and msg is None
+            assert res is not None and res.success is True and res.error is None
+            assert exact_file.read_bytes() == original.replace(old, new).encode("utf-8")
 
         # --- Case C: control — structure-preserving whitespace-only drift (4-space vs 2-space) ---
         ws_file = tmp_path / "case_c.py"

@@ -1,0 +1,37 @@
+{
+  "base": {
+    "bot.test_bot_gate": 182,
+    "bot.test_kernel_merge_receipt": 4,
+    "bot.test_kernel_probes": 12,
+    "bot.test_pins": 6,
+    "checks.test_full_ci": 3,
+    "conversions.54572-fuzzy-guard.test_fuzzy_guard": 43,
+    "conversions.54572-fuzzy-guard.test_hermes_host": 7,
+    "proto.test_proto": 47
+  },
+  "components": {
+    "kernel/ark.py": {
+      "bot.test_ark": 5
+    },
+    "checks/cases/batch-retry.json": {
+      "bot.test_mac_recovery": 19
+    },
+    "bot/test_chain.py": {
+      "bot.test_chain": 1,
+      "proto.test_proto": -1
+    },
+    "conversions/54572-fuzzy-guard/guard_matching.py": {
+      "conversions.54572-fuzzy-guard.test_fuzzy_guard": 25,
+      "conversions.54572-fuzzy-guard.test_hermes_host": 5
+    },
+    "bot/bundles.py": {
+      "bot.test_exports": 6
+    },
+    "checks/delivery.py": {
+      "checks.test_edition": 7
+    },
+    "checks/cases.json": {
+      "bot.test_kernel_merge_receipt": 11
+    }
+  }
+}

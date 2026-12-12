@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install verification Python deps
-        run: pip install -q pytest markdown bleach pyyaml
+        run: pip install -q -r requirements.txt
       - name: Install WasmEdge (pinned release archive + SHA-256)
         env:
           WASMEDGE_VERSION: "0.18.1"
@@ -59,10 +59,18 @@ jobs:
             cp -a "${top}/." "$HOME/.wasmedge/"
           fi
           "$HOME/.wasmedge/bin/wasmedge" --version
+      - name: Check out the pinned Hermes host
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: NousResearch/hermes-agent
+          ref: a97930ecec60363a236a436391b7092df86aee40
+          path: host
+          persist-credentials: false
       - name: Run inline test suite
         env:
           KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/hermes-memory-chain/memory-chain
-        run: python3 -m pytest proto conversions/54572-fuzzy-guard bot -q --no-header -p no:cacheprovider
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+        run: python3 -I checks/full_suite.py
       - name: Test WASI comparator failure handling
         run: python3 -m unittest discover -s enforcement-evidence/kit/wasm -p test_xcheck.py -q
       - name: Run read-only verification instruments

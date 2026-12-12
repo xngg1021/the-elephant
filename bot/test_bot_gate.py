@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,28 @@ import batch_prep as bp  # noqa: E402
 import decisions  # noqa: E402
 import gate_post  # noqa: E402
 import operations  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("gate_process_env")
+
+
+def _executable(path, text):
+    # Bash and Git read the shebang as bytes, even on a CRLF checkout.
+    path.write_bytes(text.encode("utf-8"))
+    path.chmod(0o755)
+
+
+def _workflow(script, *, cwd, env=None, stubs=None, **kwargs):
+    # Actions runs a script file. Do not pass multiline shell source through
+    # Windows command-line quoting, or inject native paths into that source.
+    env = {**os.environ, **(env or {})}
+    if stubs is not None:
+        env["PATH"] = os.pathsep.join((str(stubs), env["PATH"]))
+    with tempfile.TemporaryDirectory() as temp:
+        step = Path(temp) / "step.sh"
+        step.write_bytes(script.encode("utf-8"))
+        shell = env["GIT_BASH_EXE"] if os.name == "nt" else "bash"
+        return subprocess.run([shell, "-e", step.as_posix()], cwd=cwd, env=env, **kwargs)
 
 
 def _run_main(args):
@@ -46,7 +69,7 @@ def _publisher_repo(tmp_path):
     (kernel / "check-40-8-map.py").write_text("from map_40_8 import VALUE\nassert VALUE == 1\n")
     for name in gate_post.CHECKERS:
         header = "LP-loop check — 3/14 edges FIRED" if name == "lp-loop-check.py" else "40/8 composition — 2/40 mechanisms fired"
-        (kernel / name).write_text(f"import sys\nfrom map_40_8 import VALUE\nprint({header!r})\nsys.exit(1)\n")
+        (kernel / name).write_text(f"import sys\nfrom map_40_8 import VALUE\nprint({header!r})\nsys.exit(1)\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "kernel"], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c",
                     "user.email=test@example.invalid", "commit", "-qm", "checkers"], check=True)
@@ -143,10 +166,10 @@ def test_publisher_uses_one_commit_when_ref_moves(monkeypatch, tmp_path):
 
 def test_publisher_freezes_source_bytes_for_measurement_and_record(monkeypatch, tmp_path):
     draft = tmp_path / "draft.md"
-    draft.write_text("original\n")
+    draft.write_bytes(b"original\n")
     seen = {}
     def measure(snapshot, ref, process_map):
-        draft.write_text("changed\n")
+        draft.write_bytes(b"changed\n")
         seen["measured"] = snapshot.read_bytes()
         return {}, {"ops_commit": "test", "inputs": {}}
     def record(snapshot, sha, url, measurements, provenance):
@@ -294,17 +317,19 @@ def test_pin_generator_preserves_existing_history(tmp_path):
     root = Path(__file__).resolve().parents[1]
     kernel = tmp_path / "kernel"
     kernel.mkdir()
-    shutil.copyfile(root / "kernel" / "run.sh", kernel / "run.sh")
-    (kernel / "engine-manifest.txt").write_text(
-        "kernel/run.sh\nkernel/engine-manifest.txt\nkernel/receipts.json\n")
+    (kernel / "run.sh").write_bytes((root / "kernel" / "run.sh").read_bytes().replace(b"\r\n", b"\n"))
+    folder = tmp_path / 'checks/pins'
+    folder.mkdir(parents=True)
+    shutil.copyfile(root / 'checks/pins.py', tmp_path / 'checks/pins.py')
+    sheet = folder / 'release.sha256'
+    sheet.write_bytes(b'-  kernel/run.sh\n')
     sentinels = [kernel / "elephant-ledger.db", kernel / "elephant-ceg.json",
                  kernel / "elephant-decisions.json"]
     for path in sentinels:
         path.write_bytes(b"existing history")
-    subprocess.run(["sh", str(kernel / "run.sh")], check=True, capture_output=True)
+    subprocess.run(["sh", "kernel/run.sh"], cwd=tmp_path, check=True, capture_output=True)
     assert all(path.read_bytes() == b"existing history" for path in sentinels)
-    receipts = json.loads((kernel / "receipts.json").read_text())
-    assert receipts["files"] == {"kernel/run.sh": hashlib.sha256((kernel / "run.sh").read_bytes()).hexdigest()}
+    assert sheet.read_bytes() == hashlib.sha256((kernel / 'run.sh').read_bytes()).hexdigest().encode() + b'  kernel/run.sh\n'
 
 
 def test_historical_rebuild_refuses_existing_output(tmp_path):
@@ -313,7 +338,9 @@ def test_historical_rebuild_refuses_existing_output(tmp_path):
     existing.mkdir()
     sentinel = existing / "elephant-ledger.db"
     sentinel.write_bytes(b"preserve")
-    result = subprocess.run(["sh", str(script), str(existing)], capture_output=True, text=True)
+    local = tmp_path / "historical.sh"
+    local.write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
+    result = subprocess.run(["sh", local.name, existing.name], cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode != 0
     assert "must not already exist" in result.stderr
     assert sentinel.read_bytes() == b"preserve"
@@ -736,14 +763,15 @@ def test_packet_cold_runner_recovers_with_real_ledger_remote(monkeypatch, tmp_pa
         directory = tmp_path / name
         (directory / "bot").mkdir(parents=True)
         git(directory, "clone", "--branch", "ops-state", str(remote), "_ops_state")
-        subprocess.run(["bash", "-e", "-c", script("Restore state and batch-state")], cwd=directory, check=True)
+        _workflow(script("Restore state and batch-state"), cwd=directory, check=True)
         monkeypatch.setattr(bw, "ROOT", directory)
         monkeypatch.setattr(bw, "REPORTS_DIR", directory / "bot/reports")
         result = bw.main(["--state", str(directory / "bot/state.json"), "--out",
                           str(directory / "bot/outbox"), "--packets", "--no-issue"])
         assert result == 0
-        subprocess.run(["bash", "-e", "-c", script("Sync ledger artifacts")], cwd=directory, check=True)
-        subprocess.run(["bash", "-e", "-c", script("Commit ledger to ops-state")], cwd=directory, check=True,
+        _workflow(script("Sync ledger artifacts"), cwd=directory, check=True,
+                       env={"PYTHONPATH": str(Path(operations.__file__).parent)})
+        _workflow(script("Commit ledger to ops-state"), cwd=directory, check=True,
                        capture_output=True)
 
     with pytest.raises(RuntimeError, match="runner lost"):
@@ -1548,7 +1576,10 @@ def test_backlog_watch_workflow_hardening():
     assert "https://github.com/WasmEdge/WasmEdge/releases/download/" in verify_block
     assert re.search(r'WASMEDGE_SHA256:\s*"[0-9a-f]{64}"', verify_block)
     assert "sha256sum -c" in verify_block
-    assert "pytest proto conversions/54572-fuzzy-guard bot" in verify_block
+    assert "python3 -I checks/full_suite.py" in verify_block
+    assert "HERMES_AGENT_ROOT:" in verify_block and "KVNLOO_PLUGIN_CORE:" in verify_block
+    runner = (wf_path.parents[2] / "checks/full_suite.py").read_text(encoding="utf-8")
+    assert all(name in runner for name in ("proto.test_proto", "conversions.54572-fuzzy-guard.test_hermes_host", "bot.test_bot_gate"))
     assert "--verify-only --receipts-file /tmp/verify-receipts.json" in verify_block
     assert "actions/upload-artifact@v4" in verify_block
 
@@ -1732,14 +1763,10 @@ def test_site_workflow_stops_before_tip_when_render_fails(tmp_path):
         stubs = tmp_path / "bin"
         (work / "_site").mkdir(parents=True)
         stubs.mkdir()
-        bash = shutil.which("bash")
-        if bash is None or sys.platform == "win32":
-            pytest.skip("needs a POSIX bash")
-        for name, body in (("python3", f'case "$*" in *render_site.py*) echo ran > "{work}/renderer-ran"; exit 3;; esac; exit 0'), ("pip", "exit 0")):
-            (stubs / name).write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
-            (stubs / name).chmod(0o755)
+        for name, body in (("python3", 'case "$*" in *render_site.py*) echo ran > renderer-ran; exit 3;; esac; exit 0'), ("pip", "exit 0")):
+            _executable(stubs / name, "#!/bin/sh\n" + body + "\n")
         script = re.sub(r"\$\{\{[^}]*\}\}", "key", run)
-        done = subprocess.run([bash, "-e", "-c", script], cwd=work, env={**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}, capture_output=True, text=True)
+        done = _workflow(script, cwd=work, stubs=stubs, capture_output=True, text=True)
         assert (work / "renderer-ran").is_file()  # the failure came from the renderer, not an earlier command
         assert done.returncode == 3
         assert not (work / "_site" / "tip.txt").exists()
@@ -1962,8 +1989,11 @@ def test_verify_job_installs_every_module_its_test_run_imports():
 
     wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github" / "workflows" / "backlog-watch.yml").read_text(encoding="utf-8"))
     install = next(s["run"] for s in wf["jobs"]["verify"]["steps"] if s.get("name", "").startswith("Install verification Python deps"))
-    for module in ("pytest", "markdown", "bleach", "pyyaml"):
-        assert module in install, module
+    assert "-r requirements.txt" in install
+    dependencies = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8")
+    packages = {re.split(r"[<>=!~;\s]", line.strip())[0].lower() for line in dependencies.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")}
+    assert {"pytest", "markdown", "bleach", "pyyaml"} <= packages
 
 
 def test_main_posts_once_even_when_the_state_commit_is_lost(monkeypatch, tmp_path):
@@ -2343,12 +2373,12 @@ def test_durable_approval_pending_survives_cold_runner(monkeypatch, tmp_path):
     subprocess.run(["git", "clone", "-q", "-b", "ops-state", str(origin), str(fresh / "_ops_state")], check=True)
     workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/backlog-watch.yml").read_text())
     restore = next(s["run"] for s in workflow["jobs"]["watch"]["steps"] if s.get("name", "").startswith("Restore state and batch-state"))
-    subprocess.run(["bash", "-e", "-c", restore], cwd=fresh, check=True)
+    _workflow(restore, cwd=fresh, check=True)
     assert (fresh / path).exists()
     monkeypatch.setattr(bw, "ROOT", fresh)
     assert bw.main(["--state", str(fresh / "bot/state.json"), "--approve", "--durable-ops-state", "--no-issue"]) == 0
     assert len(posted) == 1
-    subprocess.run(["bash", "-e", "-c", restore], cwd=stale, check=True)
+    _workflow(restore, cwd=stale, check=True)
     assert not (stale / path).exists()
     monkeypatch.setattr(bw, "ROOT", stale)
     assert bw.main(["--state", str(stale / "bot/state.json"), "--approve", "--durable-ops-state", "--no-issue"]) == 0
@@ -2569,8 +2599,9 @@ def test_commit_ops_state_recovers_from_a_push_conflict(tmp_path):
     # The other writer lands between our pull and our push, once: the first push is rejected, the retry must rebase.
     hook = root / "_ops_state" / ".git" / "hooks" / "pre-push"
     marker = tmp_path / "fired"
-    hook.write_text(f'#!/bin/sh\n[ -e "{marker}" ] && exit 0\n: > "{marker}"\nunset GIT_DIR GIT_WORK_TREE\ngit -C "{other}" push -q origin ops-state\n', encoding="utf-8")
-    hook.chmod(0o755)
+    # pre-push runs at the root of the worktree; keep host paths out of sh.
+    _executable(hook, '#!/bin/sh\n[ -e ../../fired ] && exit 0\n: > ../../fired\n'
+                      'unset GIT_DIR GIT_WORK_TREE\ngit -C ../../other push -q origin ops-state\n')
     assert bw._commit_ops_state(root, retries=1, sleep=lambda s: None) is False  # without a retry the conflict is fatal
     marker.unlink()
     (other / "again.txt").write_text("y\n", encoding="utf-8")
@@ -2609,7 +2640,8 @@ def test_durable_commit_refreshes_a_concurrently_updated_batch_before_later_sync
     steps = workflow["jobs"]["watch"]["steps"]
     for name in ("Sync ledger artifacts into the ops-state checkout", "Commit ledger to ops-state (main stays clean)"):
         script = next(step["run"] for step in steps if step.get("name") == name)
-        subprocess.run(["bash", "-e", "-c", script], cwd=root, check=True, capture_output=True, text=True)
+        _workflow(script, cwd=root, check=True, capture_output=True, text=True,
+                       env={"PYTHONPATH": str(Path(operations.__file__).parent)})
     assert _bare(origin, "show", "ops-state:bot/batch-state.json") == newer.strip()
 
 
@@ -2642,14 +2674,12 @@ def test_commit_ops_state_rejects_a_remote_tip_that_is_not_the_local_head(tmp_pa
     # A push that is accepted but leaves the remote somewhere else is not durable; the hook moves the tip after every push.
     origin, root = _ops_fixture(tmp_path)
     hook = origin / "hooks" / "post-receive"
-    hook.write_text(
+    _executable(hook,
         "#!/bin/sh\n"
         "t=$(git rev-parse refs/heads/ops-state^{tree}); p=$(git rev-parse refs/heads/ops-state)\n"
         "c=$(GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x git commit-tree $t -p $p -m moved)\n"
         "git update-ref refs/heads/ops-state $c\n",
-        encoding="utf-8",
     )
-    hook.chmod(0o755)
     assert bw._commit_ops_state(root, retries=1, sleep=lambda s: None) is False  # a later attempt would fast-forward onto the moved tip and converge
     assert "push failed" in capsys.readouterr().err
 
@@ -2662,8 +2692,7 @@ def test_commit_ops_state_reports_add_and_commit_failures_and_backs_off_between_
     assert "git add failed" in capsys.readouterr().err
     (git_dir / "index.lock").unlink()
     hook = git_dir / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _executable(hook, "#!/bin/sh\nexit 1\n")
     assert bw._commit_ops_state(root) is False
     assert "commit failed" in capsys.readouterr().err
     hook.unlink()
@@ -2804,8 +2833,8 @@ def test_workflow_sync_reconciles_remote_receipts_and_commit_retries_rebase_fail
     sync_script = next(s["run"] for s in steps if s.get("name", "").startswith("Sync ledger artifacts"))
     commit_script = next(s["run"] for s in steps if s.get("name", "").startswith("Commit ledger to ops-state"))
 
-    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "bot"))
-    subprocess.run(["bash", "-e", "-c", sync_script], cwd=root, env=env, check=True)
+    env = {"PYTHONPATH": str(Path(operations.__file__).parent)}
+    _workflow(sync_script, cwd=root, env=env, check=True)
     synced = json.loads((root / "_ops_state" / receipt_rel).read_text(encoding="utf-8"))
     assert synced["status"] == "pending", "workflow sync must not overwrite remote pending receipt with stale denial"
 
@@ -2816,8 +2845,10 @@ def test_workflow_sync_reconciles_remote_receipts_and_commit_retries_rebase_fail
     _git(other, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "remote conflict")
     _git(other, "push", "-q", "origin", "ops-state")
     (root / "_ops_state" / "bot" / "state.json").write_text('{"conflict": "local"}\n', encoding="utf-8")
-    fast_script = commit_script.replace("sleep $((attempt * 3))", "true")
-    proc = subprocess.run(["bash", "-c", fast_script], cwd=root, capture_output=True, text=True)
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    _executable(stubs / "sleep", "#!/bin/sh\nexit 0\n")
+    proc = _workflow(commit_script, cwd=root, stubs=stubs, capture_output=True, text=True)
     assert proc.returncode != 0
     assert "retrying after rebase" in proc.stderr
     assert "failed after 3" in proc.stderr
@@ -3013,6 +3044,30 @@ def test_no_change_poll_leaves_state_json_byte_identical(monkeypatch, tmp_path):
 
 def _render(tmp_path, monkeypatch, files: dict[str, str]):
     rs = _load_render_site()
+    if any(c in name for name in files for c in '<>"'):
+        # NTFS cannot store these POSIX names. Keep the original names at the
+        # renderer boundary and encode only the fixture's directory entries.
+        to_disk = str.maketrans('<>"', '＜＞＂')
+        from_disk = str.maketrans('＜＞＂', '<>"')
+        base = tmp_path
+
+        class LedgerPath(type(base)):
+            def __fspath__(self):
+                rel = self.relative_to(base)
+                return str(base / str(rel).translate(to_disk))
+
+            def _entries(self, entries):
+                for entry in entries:
+                    yield type(self)(base / str(entry.relative_to(base)).translate(from_disk))
+
+            def iterdir(self):
+                return self._entries(Path(os.fspath(self)).iterdir())
+
+            def rglob(self, pattern):
+                return self._entries(Path(os.fspath(self)).rglob(pattern))
+
+        tmp_path = LedgerPath(base)
+        monkeypatch.setattr(rs, "Path", LedgerPath)
     ledger = tmp_path / "ledger"
     files = {"index.html": "<h1>hub</h1>", **files}  # the root hub is required to publish
     for name, text in files.items():
@@ -3124,15 +3179,14 @@ def _site_gate(tmp_path, event, key, live, curl_rc=0):
     run = run.replace("${{ github.event_name }}", event).replace("${{ needs.build.outputs.key }}", key)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "curl").write_text(
+    _executable(bin_dir / "curl",
         '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; last="$1"; shift; done\n'
-        f'echo "$last" >> "{tmp_path}/urls"\nprintf %s {live!r} > "$out"\nexit {curl_rc}\n', encoding="utf-8")
-    (bin_dir / "curl").chmod(0o755)
+        'echo "$last" >> urls\nprintf %s "$FAKE_LIVE" > "$out"\nexit "$CURL_RC"\n')
     gh_out = tmp_path / "out"
     gh_out.write_text("", encoding="utf-8")
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(gh_out), "RUNNER_TEMP": str(tmp_path), "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
+    env = {"FAKE_LIVE": live, "CURL_RC": str(curl_rc), "GITHUB_OUTPUT": gh_out.name, "RUNNER_TEMP": ".", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
            "GITHUB_REPOSITORY": "alice/the-elephant", "GITHUB_REPOSITORY_OWNER": "alice"}
-    subprocess.run(["bash", "-e", "-c", run], env=env, check=True, capture_output=True)
+    _workflow(run, cwd=tmp_path, stubs=bin_dir, env=env, check=True, capture_output=True)
     return gh_out.read_text(encoding="utf-8").strip()
 
 
@@ -3176,7 +3230,8 @@ def test_dependency_contract_is_declared_in_requirements_txt_and_used_by_ci():
     root = Path(__file__).resolve().parent.parent
     declared = {re.split(r"[<>=!~\s]", line.strip(), 1)[0].lower() for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
     assert {"pytest", "pyyaml", "ruamel.yaml", "markdown", "bleach"} <= declared
-    assert "requirements.txt" in (root / "kernel" / "engine-manifest.txt").read_text(encoding="utf-8").split()  # pin-check: tree == manifest
+    assert any("  requirements.txt" in p.read_text(encoding="utf-8")
+               for p in (root / "checks/pins").glob("*.sha256"))
     assert "pip install -q -r requirements.txt" in (root / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
 
 
@@ -3252,23 +3307,22 @@ def test_site_deploy_runs_in_its_own_job_after_the_artifact_is_finalized():
 
 def test_deploy_skips_a_superseded_build_and_rejects_bad_lookups(tmp_path):
     # Behavioural: run the real freshness step with a fake `gh`. Job start order is not guaranteed, so an older build must not land last.
-    import os, subprocess, yaml
+    import yaml
 
     site = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github" / "workflows" / "site.yml").read_text(encoding="utf-8"))
     fresh = next(step for step in site["jobs"]["deploy"]["steps"] if step.get("id") == "fresh")
     assert "steps.fresh.outputs.fresh == 'true'" in site["jobs"]["deploy"]["steps"][-1]["if"]
     gh = tmp_path / "gh"
-    gh.write_text('#!/bin/sh\ncase "$*" in *ops-state*) [ -n "$FAKE_OPS" ] && echo "$FAKE_OPS" || exit 1;; *) [ -n "$FAKE_MAIN" ] && echo "$FAKE_MAIN" || exit 1;; esac\n')
-    gh.chmod(0o755)
+    _executable(gh, '#!/bin/sh\ncase "$*" in *ops-state*) [ -n "$FAKE_OPS" ] && echo "$FAKE_OPS" || exit 1;; *) [ -n "$FAKE_MAIN" ] && echo "$FAKE_MAIN" || exit 1;; esac\n')
 
     built_ops, built_main = "a" * 40, "b" * 40
 
     def run(ops, main, ref="main"):
         out = tmp_path / "out"
         out.write_text("")
-        env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": ref,
+        env = {"GITHUB_OUTPUT": out.name, "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": ref,
                "BUILT_OPS": built_ops, "BUILT_SHA": built_main, "DEFAULT": "main", "FAKE_OPS": ops, "FAKE_MAIN": main}
-        result = subprocess.run(["bash", "-e", "-c", fresh["run"]], env=env, capture_output=True, text=True)
+        result = _workflow(fresh["run"], cwd=tmp_path, stubs=tmp_path, env=env, capture_output=True, text=True)
         return result.returncode, out.read_text().strip()
 
     assert run(built_ops, built_main) == (0, "fresh=true")
@@ -3304,12 +3358,12 @@ def test_ci_surfaces_failed_and_missing_instruments_without_blocking(tmp_path):
     assert step["if"] == upload["if"] == "always()"
     receipts = tmp_path / "receipts.json"
     summary = tmp_path / "summary"
-    env = {**os.environ, "RECEIPTS_FILE": str(receipts), "GITHUB_STEP_SUMMARY": str(summary)}
+    env = {"RECEIPTS_FILE": receipts.name, "GITHUB_STEP_SUMMARY": summary.name}
 
     def run(values):
         receipts.write_text(json.dumps(values), encoding="utf-8")
         summary.write_text("", encoding="utf-8")
-        result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+        result = _workflow(step["run"], cwd=tmp_path, env=env, capture_output=True, text=True)
         assert result.returncode == 0
         return result.stdout, summary.read_text(encoding="utf-8")
 
@@ -3323,11 +3377,11 @@ def test_ci_surfaces_failed_and_missing_instruments_without_blocking(tmp_path):
     output, _ = run({**green, "proto": {"exit": False}})
     assert "::warning" in output and "proto" in output
     receipts.unlink()
-    result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+    result = _workflow(step["run"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode != 0 and "::error::" in result.stdout
     assert all(name in result.stdout for name in green)
     receipts.write_text("{", encoding="utf-8")
-    result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+    result = _workflow(step["run"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode != 0 and "::error::" in result.stdout
 
 
@@ -3371,19 +3425,17 @@ def test_freshness_is_checked_after_live_tip_probe(tmp_path):
     tip = tmp_path / "main"
     tip.write_text(main)
     curl = tmp_path / "curl"
-    curl.write_text(f"#!/bin/sh\nprintf '%s' '{newer}' > '{tip}'\nexit 1\n")
-    curl.chmod(0o755)
+    _executable(curl, f"#!/bin/sh\nprintf '%s' '{newer}' > main\nexit 1\n")
     gh = tmp_path / "gh"
-    gh.write_text(f'#!/bin/sh\ncase "$*" in *ops-state*) echo {ops};; *) cat "{tip}";; esac\n')
-    gh.chmod(0o755)
+    _executable(gh, f'#!/bin/sh\ncase "$*" in *ops-state*) echo {ops};; *) cat main;; esac\n')
     output = tmp_path / "out"
     output.write_text("")
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(tmp_path),
+    env = {"GITHUB_OUTPUT": output.name, "RUNNER_TEMP": ".",
            "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "alice/the-elephant",
            "GITHUB_REPOSITORY_OWNER": "alice", "BUILT_OPS": ops, "BUILT_SHA": main, "DEFAULT": "main"}
     gate_script = steps[gate]["run"].replace("${{ github.event_name }}", "push").replace("${{ needs.build.outputs.key }}", "site-key")
-    subprocess.run(["bash", "-e", "-c", gate_script], env=env, check=True, capture_output=True)
-    subprocess.run(["bash", "-e", "-c", steps[fresh]["run"]], env=env, check=True, capture_output=True)
+    _workflow(gate_script, cwd=tmp_path, stubs=tmp_path, env=env, check=True, capture_output=True)
+    _workflow(steps[fresh]["run"], cwd=tmp_path, stubs=tmp_path, env=env, check=True, capture_output=True)
     assert output.read_text().splitlines() == ["deploy=true", "fresh=false"]
 
 
@@ -3393,13 +3445,12 @@ def test_freshness_lookup_failure_never_authorizes_a_stale_deployment(tmp_path):
     site = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github" / "workflows" / "site.yml").read_text(encoding="utf-8"))
     fresh = next(step for step in site["jobs"]["deploy"]["steps"] if step.get("id") == "fresh")
     gh = tmp_path / "gh"
-    gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    gh.chmod(0o755)
+    _executable(gh, "#!/bin/sh\nexit 1\n")
     out = tmp_path / "output"
     out.write_text("", encoding="utf-8")
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "o/r",
+    env = {"GITHUB_OUTPUT": out.name, "GITHUB_REPOSITORY": "o/r",
            "GITHUB_REF_NAME": "main", "BUILT_OPS": "o1", "BUILT_SHA": "m1", "DEFAULT": "main"}
-    result = subprocess.run(["bash", "-e", "-c", fresh["run"]], env=env, capture_output=True, text=True)
+    result = _workflow(fresh["run"], cwd=tmp_path, stubs=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert "fresh=true" not in out.read_text(encoding="utf-8")
 

@@ -600,7 +600,8 @@ def test_preflight_10mb_file_timeout_safety(tmp_path):
     assert len(big_content.encode("utf-8")) >= 10 * 1024 * 1024
 
     big_file = tmp_path / "big_10mb.py"
-    big_file.write_text(big_content, encoding="utf-8")
+    big_file.write_bytes(big_content.encode("utf-8"))
+    assert big_file.read_bytes().endswith(tail.encode("utf-8"))
 
     # 1. Exact match near end of file -> allowed fast.
     t0 = time.perf_counter()
