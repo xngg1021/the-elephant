@@ -1,0 +1,8 @@
+{
+  "finding": "FG-01",
+  "source": "conversions/54572-fuzzy-guard/hermes_adapter.py",
+  "also": [
+    "conversions/54572-fuzzy-guard/__init__.py",
+    "conversions/54572-fuzzy-guard/plugin.yaml"
+  ]
+}
