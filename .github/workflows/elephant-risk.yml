@@ -1,0 +1,130 @@
+name: Elephant risk checks
+on:
+  push:
+    branches: [ci/elephant-risk]
+permissions:
+  contents: read
+env:
+  OPS: df63daf2dfde77d190908081e4067e997b0052b8
+  BASE: 1ea30bfb7baaa93eb759e6866c1107f3a4c550bd
+  LEDGER: 127b0834122582f4247384ba65c2ddde7bed2aeb
+  ENGINE: a9f4647748d29d3163ed27d172cfb719bf4239da
+  JOINT: a089bbf1403b9f9e5226abe183768526bee7f73a
+  TOOLS: 1a1b33a448939c508100a29c63920140e5415539
+  AUDIT: 930e531eaa9cc585bffcffd8b24048b07e89ba26
+  DISPATCH: 55a208921180c93ddbd1209438709911db704971
+  HOST: a97930ecec60363a236a436391b7092df86aee40
+  CHAIN: 54225890294f35b7a5c9e13372a192929689a9de
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+jobs:
+  risks:
+    if: github.repository == 'xngg1021/the-elephant'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {risk: integration, os: ubuntu-24.04, arch: x64, py: '3.12'}
+          - {risk: git-bash, os: windows-2025, arch: x64, py: '3.12'}
+          - {risk: apple-fs, os: macos-15, arch: arm64, py: '3.12'}
+          - {risk: lower-bound, os: ubuntu-24.04-arm, arch: arm64, py: '3.11'}
+          - {risk: native-wheels, os: windows-11-arm, arch: arm64, py: '3.14'}
+    name: ${{ matrix.risk }} / ${{ matrix.os }} / ${{ matrix.py }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      LABEL: ${{ matrix.os }}
+      PY_VERSION: ${{ matrix.py }}
+      HERMES_HOME: ${{ github.workspace }}/sandbox
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.py }}
+          architecture: ${{ matrix.arch }}
+      - name: Check ancestry, review scope and integration order once
+        if: matrix.risk == 'integration'
+        run: |
+          set -euo pipefail
+          python risk/test_contract.py
+          python risk/contract.py
+      - name: Bind source trees and pinned test helpers
+        run: |
+          set -euo pipefail
+          git archive "$TOOLS" native | tar -xf -
+          git show "$AUDIT:kernel/check_pins.py" > check_pins.py
+          git show "$DISPATCH:check_task_dispatch.py" > dispatch.py
+          git worktree add -q --detach engine "$ENGINE"
+          git worktree add -q --detach joint "$JOINT"
+          git -c core.autocrlf=false worktree add -q --detach ledger "$LEDGER"
+          git -c core.autocrlf=true worktree add -q --detach converted "$LEDGER"
+          python -X utf8=0 -c 'import sys; sys.path.insert(0,"native"); import campaign as c; print("PLATFORM", c.identity(), "case-sensitive",c.probe_fs()); c.require(c.checkout(c.Path("ledger")) == c.checkout(c.Path("converted")), "EOL drift")'
+          python -m venv seat
+          python -c "import pathlib,os; print(pathlib.Path('seat', 'Scripts' if os.name == 'nt' else 'bin').resolve())" >> "$GITHUB_PATH"
+      - name: Replay watcher and guard in their merge order without network
+        if: matrix.risk == 'integration'
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --env HOME=/tmp --env GIT_CONFIG_NOSYSTEM=1 \
+            --env OPS --env BASE --env LEDGER --env ENGINE --env JOINT \
+            --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
+            python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7 \
+            python -B risk/replay.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: kvnloo/hermes-memory-chain
+          ref: ${{ env.CHAIN }}
+          path: chain
+          persist-credentials: false
+      - name: Standalone ledger and all 74 pins
+        if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
+        run: |
+          set -euo pipefail
+          test "$(git -C chain rev-parse HEAD)" = "$CHAIN"
+          python -m pip install -q --only-binary=:all: -c native/requirements.txt pytest pyyaml
+          python native/suite.py ledger
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HOST }}
+          path: host
+          persist-credentials: false
+      - name: Native dependency and host ABI
+        id: deps
+        run: |
+          set -euo pipefail
+          test "$(git -C chain rev-parse HEAD)" = "$CHAIN"
+          test "$(git -C host rev-parse HEAD)" = "$HOST"
+          python -c 'import sys; assert sys.prefix != sys.base_prefix'
+          python -m pip install -q --only-binary=:all: -r native/requirements.txt -r engine/requirements.txt || { printf 'BLOCKED native dependencies\n'; exit 2; }
+          python -m pip check
+          python -c 'import numpy, scipy, statsmodels, academic_research_kernel; print("ABI", numpy.__version__, scipy.__version__, statsmodels.__version__)'
+      - name: Isolate the watcher and Windows transport regression
+        if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
+        run: python native/suite.py engine
+      - name: Exercise the resulting plugin on each native interpreter
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python native/suite.py joint
+      - name: Check historical generation on reference and CRLF hosts
+        if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
+        run: python native/edition.py
+      - name: Dispatch identical paths to two real task workspaces
+        if: matrix.risk == 'integration' || matrix.risk == 'apple-fs' || matrix.risk == 'native-wheels'
+        working-directory: joint
+        env:
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+          CANDIDATE: ${{ env.JOINT }}
+        run: |
+          set -euo pipefail
+          python -m pip install -q --only-binary=:all: --target ../extra -r ../native/dispatch.txt
+          PYTHONPATH="$(python -c 'from pathlib import Path; print(Path("../extra").resolve())')" python ../dispatch.py
