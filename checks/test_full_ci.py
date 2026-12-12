@@ -22,11 +22,19 @@ def test_full_suite_on_each_supported_platform():
     assert 'needs.full.result' in str(jobs['test']['steps'])
 
 
-def test_reports_reject_missing_skipped_or_duplicate_cases():
+def test_reports_reject_missing_skipped_or_duplicate_cases(tmp_path):
     spec = importlib.util.spec_from_file_location('full_suite', ROOT/'checks/full_suite.py')
     assert spec and spec.loader
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
+    root = tmp_path/'Program Files/Git'
+    (root/'usr/bin').mkdir(parents=True)
+    for f in ('bash.exe', 'sh.exe'):
+        (root/'usr/bin'/f).touch()
+    for exe in (tmp_path/'shim/git.exe', None, root/'mingw64/bin/git.exe'):
+        assert suite.git_bash(exe, {'ProgramFiles':str(root.parent)}) == (root,root/'usr/bin/bash.exe')
+    with pytest.raises(RuntimeError):
+        suite.git_bash(None, {})
     case = ET.fromstring('<testcase classname="bot.test_sample" name="test_a"/>')
     assert suite.check([case], {'bot.test_sample':1})
     with pytest.raises(ValueError):
