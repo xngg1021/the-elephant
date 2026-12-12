@@ -30,10 +30,11 @@ def git_bash(git_exe, env):
     roots = []
     if git_exe:
         root = Path(git_exe).resolve().parent.parent
-        if root.name.lower() in ('mingw64', 'mingw32', 'clangarm64', 'usr'):
-            root = root.parent
         roots.append(root)
-    roots.extend(Path(env[key])/'Git' for key in ('ProgramW6432','ProgramFiles','ProgramFiles(x86)') if env.get(key))
+        if root.name.lower() in ('mingw64', 'mingw32', 'clangarm64', 'ucrt64', 'usr'):
+            roots.append(root.parent)
+    lookup = {name.upper():value for name,value in env.items()}
+    roots.extend(Path(lookup[k])/'Git' for k in ('PROGRAMW6432','PROGRAMFILES','PROGRAMFILES(X86)') if lookup.get(k))
     for root in roots:
         for shell in (root/'bin/bash.exe', root/'usr/bin/bash.exe'):
             if shell.is_file() and (root/'usr/bin/sh.exe').is_file():
