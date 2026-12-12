@@ -296,13 +296,17 @@ def render_markdown(digest: dict) -> str:
     card_path = ROOT / "bot" / "receipts" / "latest-card.json"
     if card_path.exists():
         card = json.loads(card_path.read_text(encoding="utf-8"))
-        mech = card.get("mechanisms", {})
+        mech = card.get("mechanisms") or {}
+        fired, required = mech.get("fired"), mech.get("required", 40)
+        measured = (type(fired) is int and type(required) is int and required > 0
+                    and 0 <= fired <= required)
+        composition = f"{fired}/{required} fired" if measured else "not measured"
         kern = card.get("kernel", {})
         lines += [
             "",
             "## Verification card",
             "",
-            f"- 40/8 composition: **{mech.get('fired', 0)}/{mech.get('required', 40)} fired** (`{card.get('run_record', 'run-record.md')}`)",
+            f"- 40/8 composition: **{composition}** (`{card.get('run_record', 'run-record.md')}`)",
             f"- Kernel: CEG **{'valid' if kern.get('ceg_valid') else 'INVALID'}**, decisions **{'valid' if kern.get('decisions_valid') else 'INVALID'}** ({kern.get('decision_count')} decisions / {kern.get('event_count')} events)",
             f"- Digest sha256: `{card.get('digest_sha256', '')[:16]}…`",
         ]
@@ -407,8 +411,7 @@ def _commit_ops_state(root: Path | None = None, *, state_path: Path | None = Non
             dst.mkdir(parents=True, exist_ok=True)
             if chosen.exists():
                 (dst / "state.json").write_bytes(chosen.read_bytes())  # the state this run actually selected, not the default path
-            if (root / "bot" / "batch-state.json").exists():
-                (dst / "batch-state.json").write_bytes((root / "bot" / "batch-state.json").read_bytes())
+            operations.stage_batch_state(root, dst)
             for sub in ("receipts", "outbox", "reports", "batches"):
                 if (root / "bot" / sub).exists():
                     shutil.copytree(root / "bot" / sub, dst / sub, dirs_exist_ok=True)
@@ -439,9 +442,14 @@ def _commit_ops_state(root: Path | None = None, *, state_path: Path | None = Non
                     if (dst / "state.json").exists():
                         chosen.parent.mkdir(parents=True, exist_ok=True)
                         chosen.write_bytes((dst / "state.json").read_bytes())
-                    if (dst / "batch-state.json").exists():
+                    batch = dst / "batch-state.json"
+                    base = root / ".batch-state-base"
+                    if batch.exists() or base.exists():
+                        restored = batch.read_bytes() if batch.exists() else b"{}\n"
                         (root / "bot").mkdir(parents=True, exist_ok=True)
-                        (root / "bot" / "batch-state.json").write_bytes((dst / "batch-state.json").read_bytes())
+                        (root / "bot" / batch.name).write_bytes(restored)
+                        if base.exists():
+                            base.write_bytes(restored)
                     for sub in ("receipts", "outbox", "reports", "batches"):
                         if (dst / sub).exists():
                             shutil.copytree(dst / sub, root / "bot" / sub, dirs_exist_ok=True)
