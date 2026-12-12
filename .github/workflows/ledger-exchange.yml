@@ -1,0 +1,70 @@
+name: Ledger raw exchange
+on:
+  push:
+    branches: [ci/native-ledger-review]
+    paths: ['native/campaign.py', 'native/test_contract.py', '.github/workflows/ledger-exchange.yml']
+permissions:
+  contents: read
+env:
+  LEDGER: 127b0834122582f4247384ba65c2ddde7bed2aeb
+  ENGINE: a9f4647748d29d3163ed27d172cfb719bf4239da
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  produce:
+    if: github.repository == 'xngg1021/the-elephant'
+    strategy: &coverage
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-15]
+        py: ['3.11', '3.12', '3.14']
+    name: produce / ${{ matrix.os }} / ${{ matrix.py }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env: &target
+      LABEL: ${{ matrix.os }}
+      PY_VERSION: ${{ matrix.py }}
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.py }}
+          architecture: ${{ contains(matrix.os, 'arm') && 'arm64' || matrix.os == 'macos-15' && 'arm64' || 'x64' }}
+      - &trees
+        name: Check out pinned trees both ways
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add -q --detach repo "$ENGINE"
+          git -c core.autocrlf=false worktree add -q --detach ledger "$LEDGER"
+          git -c core.autocrlf=true worktree add -q --detach converted "$LEDGER"
+          python native/test_contract.py
+      - run: python -X utf8=0 native/campaign.py produce
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: origin-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.py }}
+          path: snapshot.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+  consume:
+    needs: produce
+    if: github.repository == 'xngg1021/the-elephant'
+    strategy: *coverage
+    name: consume / ${{ matrix.os }} / ${{ matrix.py }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env: *target
+    steps:
+      - *checkout
+      - *python
+      - *trees
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: origin-${{ github.run_attempt }}-*
+          path: incoming
+      - run: python -X utf8=1 native/campaign.py consume
