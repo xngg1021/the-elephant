@@ -20,6 +20,7 @@
     "bot/record_digest.py": "551c76daaa5d071a02c1b5939a6a245dd5a89b673ab5e823794c8983c60c13a4",
     "bot/test_bot_gate.py": "e368a8cd2a727e326d939c43d924f28765ed2ad646bcfc03a2c72c2aa163951a",
     "bot/test_kernel_merge_receipt.py": "1435b0e75adabbbe5a4a28e2a98208e19d2fe0c7d5aa278d77ad34563363e906",
+    "bot/test_kernel_pins.py": "a152a80be348a82169d7fa407e268e24ccd46d5e5eabddde124d830bf5609970",
     "bot/test_kernel_probes.py": "38ebbcbaa859f79416bf1b6bf1a2d73dd36f208514e2f140ae09605b5d297a9e",
     "conversions/54572-fuzzy-guard/__init__.py": "d82f9062592a47f73b34ad89981d2b313d4730adfa3304dbd9ae7e97f07ab2b7",
     "conversions/54572-fuzzy-guard/fuzzy_guard_core.py": "4820dbcf87ea1923105987c5b91202fe89df8c2d29208d9c99d79b04ec5f2fe0",

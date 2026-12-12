@@ -8,6 +8,7 @@ bot/README.md
 bot/record_digest.py
 bot/test_bot_gate.py
 bot/test_kernel_merge_receipt.py
+bot/test_kernel_pins.py
 bot/test_kernel_probes.py
 conversions/54572-fuzzy-guard/fuzzy_guard_core.py
 conversions/54572-fuzzy-guard/hermes_adapter.py
