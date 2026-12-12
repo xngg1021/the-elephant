@@ -333,7 +333,7 @@ def test_fg05_portable_git(tmp_path):
     bash = tmp_path / "Portable Git/bin/bash.exe"
     bash.parent.mkdir(parents=True)
     bash.touch()
-    for layout in ("cmd", "mingw64/bin", "clangarm64/bin"):
+    for layout in ("cmd", "mingw64/bin", "clangarm64/bin", "ucrt64/bin"):
         git = bash.parent.parent / layout / "git.exe"
         git.parent.mkdir(parents=True)
         git.touch()
@@ -344,7 +344,7 @@ def _git_bash(git) -> str:
     roots = []
     if git:
         root = Path(git).resolve().parent.parent
-        if root.name.lower() in {"mingw32", "mingw64", "clangarm64", "usr"}:
+        if root.name.lower() in {"mingw32", "mingw64", "clangarm64", "ucrt64", "usr"}:
             root = root.parent
         roots.append(root)
     roots.extend(Path(os.environ[key]) / "Git" for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
