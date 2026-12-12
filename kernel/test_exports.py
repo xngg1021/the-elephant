@@ -1,12 +1,15 @@
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+from kernel import exports
+from kernel.exports import GRAPH, main, pairs, publish_pair, validate_pair
+
 
 def test_second_export_failure_never_publishes_half_pair(tmp_path):
-    from kernel.exports import publish_pair
-
     def fail(*args):
         if 'export-decisions' in args:
             raise RuntimeError('second export failed')
@@ -19,8 +22,6 @@ def test_second_export_failure_never_publishes_half_pair(tmp_path):
 
 @pytest.fixture
 def observed(tmp_path, monkeypatch):
-    import hashlib
-    import sys
     from bot import record_digest
 
     # Run real ARK in a clean checkout-shaped directory, not on a live ledger.
@@ -43,8 +44,6 @@ def observed(tmp_path, monkeypatch):
 
 
 def test_real_exports_detect_post_digest_edits(observed):
-    from kernel.exports import validate_pair
-
     graph, ledger = observed
     original = graph.read_bytes()
     graph.write_bytes(original.replace(b'digest.json', b'other.json'))
@@ -59,9 +58,6 @@ def test_real_exports_detect_post_digest_edits(observed):
 
 
 def test_active_bundle_verifies_delivered_bytes_and_cards(observed, monkeypatch):
-    import sys
-    from kernel.exports import main
-
     graph, ledger = observed
     receipts = graph.parent.parent
     monkeypatch.setattr(sys, 'argv', ['exports.py', str(receipts.parent.parent)])
@@ -87,15 +83,11 @@ def test_active_bundle_verifies_delivered_bytes_and_cards(observed, monkeypatch)
 
 
 def test_pair_inventory_does_not_match_by_basename():
-    from kernel.exports import pairs
-
     with pytest.raises(ValueError, match='unpaired'):
         pairs(['a/x-ceg.json', 'b/x-decisions.json'])
 
 
 def test_retry_requires_both_original_validation_reports(observed):
-    from kernel.exports import GRAPH, publish_pair
-
     graph, ledger = observed
     bundle = graph.parent
     prefix = graph.name.removesuffix(GRAPH)
@@ -123,38 +115,23 @@ def test_retry_requires_both_original_validation_reports(observed):
 
 
 def test_unexplained_digest_error_cannot_be_reissued(observed):
-    from kernel.exports import corrected
-
     graph, _ = observed
     with pytest.raises(ValueError, match='unexplained source failure'):
-        corrected(graph.read_bytes().replace(b'digest.json', b'other.json'))
+        exports.corrected(graph.read_bytes().replace(b'digest.json', b'other.json'))
 
 
-def test_publisher_records_both_repositories_and_rejects_legacy_collision(tmp_path, monkeypatch):
-    import hashlib
-    import sqlite3
-    from kernel.exports import validate_pair
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'bot'))
-    import gate_post
-
-    (tmp_path / 'bot').mkdir()
-    monkeypatch.setattr(gate_post, 'ROOT', tmp_path)
-    sha = hashlib.sha256(b'same').hexdigest()
-    for repo in ['a/one', 'b/two']:
-        gate_post.kernel_record(tmp_path / 'draft', sha, f'https://github.com/{repo}/issues/7', {}, {})
-    bundles = list((tmp_path / 'bot/receipts').iterdir())
-    assert len(bundles) == 2
-    for directory in bundles:
-        graph, = directory.glob('*-ceg.json')
-        ledger, = directory.glob('*-decisions.json')
-        validate_pair(graph, ledger)
-    with sqlite3.connect(tmp_path / 'bot/ledger.db') as conn:
-        assert conn.execute('SELECT COUNT(*) FROM artifacts').fetchone() == (2,)
-    legacy_root = tmp_path / 'legacy'
-    (legacy_root / 'bot').mkdir(parents=True)
-    monkeypatch.setattr(gate_post, 'ROOT', legacy_root)
-    with sqlite3.connect(legacy_root / 'bot/ledger.db') as conn:
-        conn.execute('CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY)')
-        conn.execute('INSERT INTO artifacts VALUES (?)', (f'comment-{sha[:12]}-i7',))
-    with pytest.raises(RuntimeError, match='legacy'):
-        gate_post.kernel_record(tmp_path / 'draft', sha, 'https://github.com/a/one/issues/7', {}, {})
+def test_bad_edition_pin_does_not_publish(observed, monkeypatch, tmp_path):
+    root = tmp_path / "ledger"
+    root.mkdir()
+    for path in observed:
+        (root / path.name).write_bytes(path.read_bytes())
+    exports.git(root, 'init', '-q')
+    exports.git(root, 'add', '.')
+    monkeypatch.setattr(exports, 'SOURCE', exports.git(root, 'write-tree').decode().strip())
+    edition = root / exports.EDITION
+    edition.parent.mkdir()
+    (root / exports.PIN).write_text('0' * 64 + f'  {edition.name}/supersessions.json\n')
+    monkeypatch.setattr('sys.argv', ['exports.py', str(root), '--build-edition'])
+    with pytest.raises(ValueError, match='edition checksum'):
+        main()
+    assert not edition.exists()

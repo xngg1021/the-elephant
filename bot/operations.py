@@ -10,17 +10,17 @@ import json
 import re
 
 
-def stage_batch_state(root, dst):
+def stage_batch_state(root, dst, *, required=False):
     """Stage the runner's edit, not the potentially stale snapshot it started with."""
     source = root / "bot/batch-state.json"
-    if not source.exists():
+    if not required and not source.exists():
         return
     target = dst / source.name
     baseline = root / ".batch-state-base"
     local = source.read_bytes()
-    if baseline.exists():
-        base = baseline.read_bytes()
+    if baseline.exists() or required:
         ledger = target.read_bytes() if target.exists() else b"{}\n"
+        base = baseline.read_bytes() if baseline.exists() else ledger
         if local == base or local == ledger:
             return
         if ledger != base:

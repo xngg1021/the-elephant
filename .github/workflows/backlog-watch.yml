@@ -195,15 +195,8 @@ jobs:
           src = pathlib.Path("bot")
           dst = pathlib.Path("_ops_state/bot")
           dst.mkdir(parents=True, exist_ok=True)
-          batch = "batch-state.json"
-          local = (src / batch).read_bytes()
-          ledger = (dst / batch).read_bytes() if (dst / batch).exists() else b"{}\n"
-          baseline = pathlib.Path(".batch-state-base")
-          base = baseline.read_bytes() if baseline.exists() else ledger
-          if local != base and local != ledger:
-              if ledger != base:
-                  raise RuntimeError("batch-state.json changed in both the runner and ledger; retry from a fresh restore")
-              (dst / batch).write_bytes(local)
+          from operations import stage_batch_state
+          stage_batch_state(pathlib.Path("."), dst, required=True)
           (dst / "state.json").write_bytes((src / "state.json").read_bytes())
           for sub in ("receipts", "outbox", "reports", "batches"):
               sub_src = src / sub

@@ -174,8 +174,13 @@ def test_publisher_ledger_ids_include_repository_and_reject_legacy_collision(mon
     dirs = list((root / "bot" / "receipts").iterdir())
     assert len(dirs) == 2
     assert all(len(list(d.glob("*.json"))) == 4 for d in dirs)
+    from kernel.exports import validate_pair
+    for directory in dirs:
+        graph, = directory.glob("*-ceg.json")
+        ledger, = directory.glob("*-decisions.json")
+        validate_pair(graph, ledger)
     with sqlite3.connect(root / "bot" / "ledger.db") as db:
-        assert db.execute("SELECT COUNT(DISTINCT artifact_id) FROM artifacts").fetchone() == (2,)
+        assert db.execute("SELECT COUNT(*), COUNT(DISTINCT artifact_id) FROM artifacts").fetchone() == (2, 2)
     legacy = tmp_path / "legacy"
     (legacy / "bot").mkdir(parents=True)
     monkeypatch.setattr(gate_post, "ROOT", legacy)
@@ -744,7 +749,8 @@ def test_packet_cold_runner_recovers_with_real_ledger_remote(monkeypatch, tmp_pa
         result = bw.main(["--state", str(directory / "bot/state.json"), "--out",
                           str(directory / "bot/outbox"), "--packets", "--no-issue"])
         assert result == 0
-        subprocess.run(["bash", "-e", "-c", script("Sync ledger artifacts")], cwd=directory, check=True)
+        subprocess.run(["bash", "-e", "-c", script("Sync ledger artifacts")], cwd=directory, check=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(operations.__file__).parent)))
         subprocess.run(["bash", "-e", "-c", script("Commit ledger to ops-state")], cwd=directory, check=True,
                        capture_output=True)
 
@@ -2614,7 +2620,8 @@ def test_durable_commit_refreshes_a_concurrently_updated_batch_before_later_sync
     steps = workflow["jobs"]["watch"]["steps"]
     for name in ("Sync ledger artifacts into the ops-state checkout", "Commit ledger to ops-state (main stays clean)"):
         script = next(step["run"] for step in steps if step.get("name") == name)
-        subprocess.run(["bash", "-e", "-c", script], cwd=root, check=True, capture_output=True, text=True)
+        subprocess.run(["bash", "-e", "-c", script], cwd=root, check=True, capture_output=True, text=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(operations.__file__).parent)))
     assert _bare(origin, "show", "ops-state:bot/batch-state.json") == newer.strip()
 
 

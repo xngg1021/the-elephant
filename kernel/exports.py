@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from functools import cache
 from importlib.metadata import version
 import json
 from pathlib import Path, PureWindowsPath
@@ -15,10 +16,12 @@ import tempfile
 
 SOURCE = 'b34eed2717e17fbf51e87968af1ac65c4b917c0e'
 EDITION = Path('archive/ark-3.1.0-edition-1')
+PIN = Path(f'{EDITION}.sha256.txt')
 GRAPH, DECISIONS = '-ceg.json', '-decisions.json'
 CORE = ('protocol', 'claims', 'evidence_anchors', 'support_edges', 'claim_relations', 'uncertainties')
 
 
+@cache
 def ark_api():
     if version('academic-research-kernel') != '3.1.0':
         raise ValueError('validation requires academic-research-kernel==3.1.0')
@@ -46,6 +49,8 @@ def validate_bytes(graph, decisions):
     errors = graph_errors(doc) + list(ark_api().validate_decision_ledger_semantics(ledger))
     if errors:
         raise ValueError('; '.join(map(str, errors)))
+    check_public(doc)
+    check_public(ledger)
     return {'graph_sha256': sha(graph), 'decisions_sha256': sha(decisions),
             'decision_count': len(ledger['decisions']), 'event_count': len(ledger['state_events'])}
 
@@ -93,8 +98,6 @@ def publish_pair(run, directory, prefix):
             if json.loads(raw_report).get('valid') is not True:
                 raise ValueError(f'{action}: authoritative database failed validation')
         bindings = validate_pair(graph, decisions)
-        for p in (graph, decisions):
-            check_public(json.loads(p.read_bytes()))
         name = bundle_name(prefix, bindings)
         target = directory / name
         try:
@@ -148,7 +151,6 @@ def corrected(raw):
     if changes:
         doc['graph_digest'] = ark.sha256_hex(ark.canonical_json({k: doc[k] for k in CORE}))
         doc['graph_id'] = 'ceg-' + doc['graph_digest'][:16]
-    check_public(doc)
     result = (json.dumps(doc, indent=2, ensure_ascii=False) + '\n').encode() if changes else raw
     return result, errors, changes
 
@@ -180,9 +182,10 @@ def audit_originals(root, commit):
     return int(bool(failures))
 
 
-def source_edition(root, dest, build):
+def source_edition(root, build):
+    """Reconstruct from Git, committing only the checksum of the original map."""
     tree = source_tree(root, SOURCE)
-    records = []
+    records, files = [], {}
     entries = pairs(tree)
     for key in entries:
         g, d = key + GRAPH, key + DECISIONS
@@ -194,24 +197,41 @@ def source_edition(root, dest, build):
             locator = change['new']
             if not locator.startswith('urn:') and locator not in tree:
                 raise ValueError(f'unresolved historical locator: {locator}')
-        check_public(json.loads(ledger))
         bindings = validate_bytes(fixed, ledger)
-        for name, data in ((g, fixed), (d, ledger)):
-            path = dest / name
-            if build:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            if path.read_bytes() != data:
-                raise ValueError(f'edition does not reproduce: {name}')
+        files[g], files[d] = fixed, ledger
         records.append(dict(prefix=key, source_graph_blob=tree[g], source_decisions_blob=tree[d],
                             source_graph_sha256=sha(raw), source_decisions_sha256=sha(ledger),
                             source_graph_errors=errors, anchor_changes=changes, **bindings))
     manifest = {'source_commit': SOURCE, 'ark_version': '3.1.0', 'pairs': records}
-    path = dest / 'supersessions.json'
+    raw = (json.dumps(manifest, indent=2, ensure_ascii=False) + '\n').encode()
+    files['supersessions.json'] = raw
+    edition = root / EDITION
+    pin = root / PIN
+    expected = f'{sha(raw)}  {edition.name}/supersessions.json\n'.encode()
+    # Earlier ledgers tracked the entire edition instead of its checksum.
+    if pin.exists():
+        if pin.read_bytes() != expected:
+            raise ValueError('edition checksum mismatch')
+    elif build or not git(root, 'ls-tree', 'HEAD', '--', (EDITION / 'supersessions.json').as_posix()):
+        raise ValueError('missing edition checksum')
+
+    def verify(folder):
+        if pairs(file_names(folder)) != entries or any((folder / f).read_bytes() != b for f, b in files.items()):
+            raise ValueError('edition does not reproduce')
+
     if build:
-        path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    if json.loads(path.read_bytes()) != manifest or pairs(file_names(dest)) != entries:
-        raise ValueError('edition inventory mismatch')
+        if edition.exists():
+            raise ValueError('refusing to replace existing edition')
+        with tempfile.TemporaryDirectory(dir=edition.parent) as tmp:
+            stage = Path(tmp) / 'edition'
+            for name, data in files.items():
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            verify(stage)
+            stage.rename(edition)
+    elif edition.exists() or not pin.exists():
+        verify(edition)
     return entries, sum(bool(row['source_graph_errors']) for row in records)
 
 
@@ -247,22 +267,12 @@ def main():
     root = args.directory.resolve(strict=True)
     if args.audit_originals:
         return audit_originals(root, args.audit_originals)
-    edition = root / EDITION
-    if args.build_edition:
-        if edition.exists():
-            raise ValueError('refusing to replace existing edition')
-        edition.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=edition.parent) as tmp:
-            stage = Path(tmp) / 'edition'
-            source_edition(root, stage, True)
-            stage.rename(edition)
-    names = file_names(root)
-    expected = set()
-    if edition.exists() or (root / '.git').exists():
-        originals, bad = source_edition(root, edition, False)
-        expected = set(originals)
+    originals = []
+    if args.build_edition or any((root / p).exists() for p in ('.git', EDITION, PIN)):
+        originals, bad = source_edition(root, args.build_edition)
         print(f'originals: {len(originals)} pairs, {bad} graph digest mismatches; all decision ledgers valid')
-    active = [k for k in pairs(names) if k not in expected]
+    verified = set(originals) | {(EDITION / key).as_posix() for key in originals}
+    active = sorted(set(pairs(file_names(root))) - verified)
     receipts = root / 'bot/receipts'
     bundles = {}
     for k in active:
@@ -274,12 +284,10 @@ def main():
                 if bundle.name != bundle_name(Path(k).name, bindings):
                     raise ValueError('bundle directory does not match delivered bytes')
                 bundles[bundle.name] = bindings
-            for p in (g, d):
-                check_public(json.loads(p.read_bytes()))
         except ValueError as exc:
             raise ValueError(f'{k}: {exc}') from exc
     check_cards(receipts, bundles)
-    print(f'validated final bytes for {len(active)} CEG/decision pairs')
+    print(f'validated final bytes for {len(originals) + len(active)} CEG/decision pairs')
 
 
 if __name__ == '__main__':

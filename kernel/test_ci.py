@@ -6,12 +6,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def workflow(name):
+    return yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))
+
+
 def test_required_checks_have_matching_triggers():
     import json
     names = set()
     for filename in ("tests", "pin-check", "merge-receipt"):
-        path = ROOT / f".github/workflows/{filename}.yml"
-        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        wf = workflow(filename)
         triggers = wf.get("on", wf.get(True))
         assert {"pull_request", "merge_group", "push"} <= set(triggers)
         assert "mac/verified-recut" in triggers["push"]["branches"]
@@ -29,7 +32,7 @@ def test_required_checks_have_matching_triggers():
 
 def test_replay_and_verification_both_run_offline_as_the_runner():
     import re
-    wf = yaml.safe_load((ROOT / ".github/workflows/merge-receipt.yml").read_text(encoding="utf-8"))
+    wf = workflow("merge-receipt")
     replay = wf["jobs"]["replay"]
     script, = [s["run"] for s in replay["steps"] if "run" in s]
     assert "docker run --rm --network none" in script
@@ -44,8 +47,14 @@ def test_replay_and_verification_both_run_offline_as_the_runner():
 
 
 def test_scheduled_verification_installs_ark_before_bot_tests():
-    wf = yaml.safe_load((ROOT / ".github/workflows/backlog-watch.yml").read_text(encoding="utf-8"))
+    wf = workflow("backlog-watch")
     runs = [step.get("run", "") for step in wf["jobs"]["verify"]["steps"]]
     suite = next(i for i, cmd in enumerate(runs) if "-m pytest proto" in cmd)
     assert any("-r requirements.txt" in cmd for cmd in runs[:suite])
     assert "academic-research-kernel==3.1.0" in (ROOT / "requirements.txt").read_text(encoding="utf-8")
+
+
+def test_workflow_uses_watcher_batch_sync():
+    steps = workflow("backlog-watch")["jobs"]["watch"]["steps"]
+    sync = next(s["run"] for s in steps if s.get("name", "").startswith("Sync ledger artifacts"))
+    assert "stage_batch_state(" in sync

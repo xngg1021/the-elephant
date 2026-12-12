@@ -69,10 +69,12 @@ jobs:
           [[ "$ledger" =~ ^[0-9a-f]{40}$ ]] || exit 1
           git fetch --no-tags origin "$ledger"
           git worktree add --detach "$RUNNER_TEMP/ledger" "$ledger"
-          python -m pip install -q -r requirements.txt academic-research-kernel==3.1.0
+          python -m pip install -q -r requirements.txt
           python kernel/exports.py "$RUNNER_TEMP/ledger"
           python render_site.py --ledger "$RUNNER_TEMP/ledger" --out "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
+          python kernel/exports.py "$RUNNER_TEMP/ledger" --build-edition
+          (cd "$RUNNER_TEMP/ledger/archive" && sha256sum -c ark-3.1.0-edition-1.sha256.txt)
   merge-receipt:
     if: always()
     needs: [replay, ledger]
