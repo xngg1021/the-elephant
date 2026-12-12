@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install verification Python deps
-        run: pip install -q pytest markdown bleach pyyaml
+        run: pip install -q -r requirements.txt
       - name: Install WasmEdge (pinned release archive + SHA-256)
         env:
           WASMEDGE_VERSION: "0.18.1"

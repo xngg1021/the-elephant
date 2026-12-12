@@ -295,16 +295,18 @@ def test_pin_generator_preserves_existing_history(tmp_path):
     kernel = tmp_path / "kernel"
     kernel.mkdir()
     shutil.copyfile(root / "kernel" / "run.sh", kernel / "run.sh")
-    (kernel / "engine-manifest.txt").write_text(
-        "kernel/run.sh\nkernel/engine-manifest.txt\nkernel/receipts.json\n")
+    folder = tmp_path / 'checks/pins'
+    folder.mkdir(parents=True)
+    shutil.copyfile(root / 'checks/pins.py', tmp_path / 'checks/pins.py')
+    sheet = folder / 'release.sha256'
+    sheet.write_bytes(b'-  kernel/run.sh\n')
     sentinels = [kernel / "elephant-ledger.db", kernel / "elephant-ceg.json",
                  kernel / "elephant-decisions.json"]
     for path in sentinels:
         path.write_bytes(b"existing history")
     subprocess.run(["sh", str(kernel / "run.sh")], check=True, capture_output=True)
     assert all(path.read_bytes() == b"existing history" for path in sentinels)
-    receipts = json.loads((kernel / "receipts.json").read_text())
-    assert receipts["files"] == {"kernel/run.sh": hashlib.sha256((kernel / "run.sh").read_bytes()).hexdigest()}
+    assert sheet.read_bytes() == hashlib.sha256((kernel / 'run.sh').read_bytes()).hexdigest().encode() + b'  kernel/run.sh\n'
 
 
 def test_historical_rebuild_refuses_existing_output(tmp_path):
@@ -742,7 +744,8 @@ def test_packet_cold_runner_recovers_with_real_ledger_remote(monkeypatch, tmp_pa
         result = bw.main(["--state", str(directory / "bot/state.json"), "--out",
                           str(directory / "bot/outbox"), "--packets", "--no-issue"])
         assert result == 0
-        subprocess.run(["bash", "-e", "-c", script("Sync ledger artifacts")], cwd=directory, check=True)
+        subprocess.run(["bash", "-e", "-c", script("Sync ledger artifacts")], cwd=directory, check=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(operations.__file__).parent)))
         subprocess.run(["bash", "-e", "-c", script("Commit ledger to ops-state")], cwd=directory, check=True,
                        capture_output=True)
 
@@ -1962,8 +1965,11 @@ def test_verify_job_installs_every_module_its_test_run_imports():
 
     wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github" / "workflows" / "backlog-watch.yml").read_text(encoding="utf-8"))
     install = next(s["run"] for s in wf["jobs"]["verify"]["steps"] if s.get("name", "").startswith("Install verification Python deps"))
-    for module in ("pytest", "markdown", "bleach", "pyyaml"):
-        assert module in install, module
+    assert "-r requirements.txt" in install
+    dependencies = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8")
+    packages = {re.split(r"[<>=!~;\s]", line.strip())[0].lower() for line in dependencies.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")}
+    assert {"pytest", "markdown", "bleach", "pyyaml"} <= packages
 
 
 def test_main_posts_once_even_when_the_state_commit_is_lost(monkeypatch, tmp_path):
@@ -2609,7 +2615,8 @@ def test_durable_commit_refreshes_a_concurrently_updated_batch_before_later_sync
     steps = workflow["jobs"]["watch"]["steps"]
     for name in ("Sync ledger artifacts into the ops-state checkout", "Commit ledger to ops-state (main stays clean)"):
         script = next(step["run"] for step in steps if step.get("name") == name)
-        subprocess.run(["bash", "-e", "-c", script], cwd=root, check=True, capture_output=True, text=True)
+        subprocess.run(["bash", "-e", "-c", script], cwd=root, check=True, capture_output=True, text=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(operations.__file__).parent)))
     assert _bare(origin, "show", "ops-state:bot/batch-state.json") == newer.strip()
 
 
@@ -3176,7 +3183,8 @@ def test_dependency_contract_is_declared_in_requirements_txt_and_used_by_ci():
     root = Path(__file__).resolve().parent.parent
     declared = {re.split(r"[<>=!~\s]", line.strip(), 1)[0].lower() for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
     assert {"pytest", "pyyaml", "ruamel.yaml", "markdown", "bleach"} <= declared
-    assert "requirements.txt" in (root / "kernel" / "engine-manifest.txt").read_text(encoding="utf-8").split()  # pin-check: tree == manifest
+    assert any("  requirements.txt" in p.read_text(encoding="utf-8")
+               for p in (root / "checks/pins").glob("*.sha256"))
     assert "pip install -q -r requirements.txt" in (root / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
 
 
