@@ -1,0 +1,43 @@
+name: Portable core
+on:
+  pull_request:
+    paths: ['proto/**', 'conversions/**', 'requirements.txt', '.gitattributes', '.github/workflows/portable.yml']
+permissions:
+  contents: read
+jobs:
+  core:
+    # tests.yml already runs the full suite on Linux x64.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, arch: x64, python: '3.12'}
+          - {os: macos-15, arch: arm64, python: '3.12'}
+          - {os: ubuntu-24.04-arm, arch: arm64, python: '3.11'}
+          - {os: windows-11-arm, arch: arm64, python: '3.14'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: kvnloo/hermes-memory-chain
+          ref: 54225890294f35b7a5c9e13372a192929689a9de
+          path: chain
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
+      - name: Run FAMS and the host-free guard on the native interpreter
+        shell: bash
+        env:
+          KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/chain/memory-chain
+          PYTHONUTF8: '1'
+        run: |
+          set -euo pipefail
+          test -f "$KVNLOO_PLUGIN_CORE/chain_core.py"
+          python -m pip install --only-binary=:all: pytest==9.2.0 pyyaml==6.0.4
+          python -m pytest -q proto conversions/54572-fuzzy-guard/test_fuzzy_guard.py

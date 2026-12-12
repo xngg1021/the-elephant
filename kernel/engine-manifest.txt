@@ -18,6 +18,7 @@ conversions/54572-fuzzy-guard/test_hermes_host.py
 # Engine manifest — the exact set of files tracked on main (razor slice 1).
 # equal this list, and kernel/receipts.json must pin exactly this set minus
 .github/workflows/backlog-watch.yml
+.github/workflows/portable.yml
 .github/workflows/pin-check.yml
 .github/workflows/site.yml
 .github/workflows/tests.yml
