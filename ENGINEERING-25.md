@@ -8,7 +8,7 @@ The [25 original findings](https://github.com/c0wb0yp0tat0/the-elephant/issues/3
 | P1-01 | `1ea30bf` recovers durable approvals. The recut adds checks for a stale batch snapshot in two sync paths. Live remote failure recovery remains untested. |
 | P1-02 | The development branch deduplicates individual commands. The tests replay a cold runner after a missing receipt. |
 | P1-03 | `280c30e` has 10 failing graphs in 22 pairs; `b34eed2` has 10 in 23. The separate ARK 3.1.0 edition preserves the source blobs and verifies 23 pairs. |
-| P1-04 | The local proposal checks blob and working bytes, a pinned ledger and four stages. Native Windows, Linux namespace replay and an actual GitHub merge still require CI. |
+| P1-04 | The [fork checks](README.md#verified-fork-candidate) passed on `20346e7`. CI checked blobs, working files and the pinned ledger. Linux replayed the measurement case in offline containers. A real PR merge remains untested. |
 | P1-05 | Proposed rules specify `pins`, `test`, `merge-receipt`. No live branch policy was applied. The owner decides. |
 | P1-06 | Upstream `refs/pull/2/head` still resolves to `d4eec043`. The documentation covers the scope. Object removal is an owner decision. |
 | P1-07 | The publisher checks the measurement and the final exported files. A live publication was not attempted. |
@@ -28,4 +28,4 @@ The [25 original findings](https://github.com/c0wb0yp0tat0/the-elephant/issues/3
 | FG-02 | Indentation regression tests cover dedents and mixed prefixes. They do not parse arbitrary replacement syntax. |
 | FG-03 | The preflight checks overlap and repeated anchors. No end-to-end latency claim. |
 | FG-04 | The pinned local host tests cover BOM and CRLF readback, plus mixed argument shapes. Unsupported update forms stay conservative. |
-| FG-05 | The transport tests exercise explicit Bash and non-ASCII paths on Mac. Native Windows execution is outstanding. |
+| FG-05 | The [Windows runner](https://github.com/xngg1021/the-elephant/actions/runs/48931550956/job/150494788158) passed all 120 portable tests, including the pinned host and transport cases. Exact edits now check both LF and CRLF bytes on every OS. |

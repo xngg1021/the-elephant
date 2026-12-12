@@ -2,7 +2,15 @@
 
 This branch holds review material, not a deployment. Start with the [independent review of #12 and #14](REVIEW-12-14.md). The [engineering register](ENGINEERING-25.md) tracks the original findings. The [Batch 6 design review](BATCH-6-design-review.md) covers a different set of 25 issues. The [memory study response](DISCUSSION-11-review.md) separates published claims from local controls.
 
-## Replaying the code
+## Verified fork candidate
+
+Use [engine 20346e7](https://github.com/xngg1021/the-elephant/tree/20346e75739cf1509d10ae254817d30cb38f6916) with [ledger 710784d](https://github.com/xngg1021/the-elephant/tree/710784d795707254f3588c906fb6a2b0cc072f7f) for the full integration. The engine already includes the [FAMS port](https://github.com/xngg1021/the-elephant/tree/c44c008badf8fee365d6b7910177bf43850b1812). Do not apply the older patches below on top of it.
+
+All 11 jobs on the fork passed. The [test run](https://github.com/xngg1021/the-elephant/actions/runs/48931550956) ran 333 tests on Ubuntu with Python 3.12. Windows and macOS with Python 3.12 each passed 120 portable tests, as did Ubuntu with Python 3.11, 3.13 and 3.14. No suite skipped tests. A fresh clone on Apple Silicon passed the full 333 tests with Bash 5.3.
+
+The [pin check](https://github.com/xngg1021/the-elephant/actions/runs/48931550909) matched 54 blobs and checkout files. The [receipt run](https://github.com/xngg1021/the-elephant/actions/runs/48931550902) validated 23 revised pairs and ran the measurement-card case offline. I downloaded the receipt and replayed it against a fresh clone. The baseline and withdrawal reproduced the failure. The candidate and measured-zero control passed. This push rehearsed a merge against `1ea30bf`; the upstream PR and scheduled watcher still need their own evidence.
+
+## Replaying the earlier workflow-free patches
 
 Use separate clean checkouts of [the upstream repository](https://github.com/c0wb0yp0tat0/the-elephant) at the revisions below. Check `SHA256SUMS` before applying a patch. These patches do not change GitHub workflows.
 
@@ -22,7 +30,7 @@ python -m pytest proto conversions/54572-fuzzy-guard bot kernel -q -p no:cachepr
 python kernel/exports.py /path/to/patched-ledger
 ```
 
-## Results and limits
+## Earlier snapshot results and limits
 
 On Apple Silicon with Python 3.12.14 and Bash 5.3, I applied the shared engine patch to a fresh checkout and ran the commands above. All 321 tests passed. The checker matched 48 pinned files. The ledger verifier accepted all 23 pairs in the new edition. The original 10 graph digest failures remain visible. Of 54 changed locators, 46 resolve to files in the source tree. Eight identify the former locator by its hash, not the contents of a missing file.
 
