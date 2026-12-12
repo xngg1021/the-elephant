@@ -1,4 +1,4 @@
-import hashlib,json,os,subprocess as sp,sys
+import hashlib,json,os,subprocess as sp,sys,tempfile
 from pathlib import Path
 
 def git(*args):
@@ -15,6 +15,10 @@ def main():
     command = [sys.executable,'kernel/exports.py']
     tree = git('merge-tree','--write-tree',src,ledger)
     assert tree == git('rev-parse',ledger+'^{tree}')
+    with tempfile.TemporaryDirectory() as workspace:
+        sp.run([sys.executable, '-m', 'checks.delivery', ledger, workspace], cwd=engine, check=True)
+        for name in ('ledger', 'ledger-tip'):
+            git('worktree', 'remove', str(Path(workspace)/name))
     for mode in ('merge','squash'):
         args = ['-p',ledger] if mode=='merge' else []
         commit = git('commit-tree',tree,'-p',src,*args,'-m','Ledger rehearsal')

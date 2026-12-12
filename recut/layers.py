@@ -7,9 +7,10 @@ import sys
 
 
 def tier(path):
-    if path.startswith('checks/') or path.startswith('bot/test_') or path == 'bot/conftest.py':
+    if (path.startswith('checks/') or Path(path).name.startswith('test_') or
+            path.endswith('_test.py') or Path(path).name == 'conftest.py'):
         return 0
-    if path.startswith('proto/') or path.endswith('/fuzzy_guard_core.py'):
+    if path.startswith('proto/') or path.endswith('/guard_matching.py'):
         return 1
     if path.startswith('kernel/'):
         return 2
@@ -23,7 +24,9 @@ def tier(path):
 
 
 def audit(root):
-    files = sp.check_output(['git', '-C', root, 'ls-files', '--', '*.py']).decode().splitlines()
+    tracked = sp.check_output(['git', '-C', root, 'ls-files', '-z']).decode().split('\0')
+    files = [f for f in tracked if f.endswith('.py')]
+    launchers = set()
     index = {Path(p).stem:p for p in files if Path(p).stem != '__init__'}
     deps = set()
     for name in files:
@@ -32,6 +35,9 @@ def audit(root):
             continue
         tree = ast.parse((root/name).read_bytes())
         for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('run','Popen'):
+                if any(isinstance(a,ast.Name) and a.id=='probe' for a in ast.walk(node)):
+                    launchers.add(name)
             names = []
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
@@ -46,7 +52,7 @@ def audit(root):
                 elif target and name != target:
                     deps.add((t,tier(target),name,target))
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if name.endswith('fuzzy_guard_core.py') and node.value in ('block_anchor','context_aware'):
+                if name.endswith('guard_matching.py') and node.value in ('block_anchor','context_aware'):
                     deps.add((1,3,name,'host strategy'))
                 if t == 2 and node.value.startswith('bot/'):
                     deps.add((2,4,name,'bot path'))
@@ -57,6 +63,11 @@ def audit(root):
         if j:
             mat[i-1][j-1] += 1
     return dict(matrix=mat, files=len(files), outside=sum(not tier(p) for p in files),
+                test_files=sorted(f for f in files if not tier(f)),
+                probe_launchers=sorted(launchers),
+                scripts=sorted(f for f in tracked if f.endswith('.sh')),
+                workflows=sorted(f for f in tracked if f.startswith('.github/workflows/')),
+                scope='Python imports and named contracts only; inventory other execution surfaces separately',
                 reverse=sorted(d for d in deps if d[0]<d[1] or not d[1]))
 
 

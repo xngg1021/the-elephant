@@ -18,7 +18,7 @@ def transplant(tip, head):
         return git('commit-tree',tree,'-p',tip,'-m','Rehearsal only')
 
 
-def assemble(heads, base, expected, full):
+def assemble(heads, base, expected):
     touched = set()
     for name, head in heads.items():
         parent = base if name=='foundation' else heads['ark' if name in ('publish','edition') else 'foundation']
@@ -34,24 +34,21 @@ def assemble(heads, base, expected, full):
     for head in heads.values():
         tip = merge(tip,head,False)
     assert git('rev-parse',tip+'^{tree}')==expected
-    if full:
-        reverse = ['foundation','ark','replay','edition','publish','guard','native','watch']
-        assert set(reverse)==set(heads)
-        for order in (list(heads),reverse):
-            rebased = base
-            for key in order:
-                rebased = transplant(rebased,heads[key])
-            assert git('rev-parse',rebased+'^{tree}')==expected
-            print('TRANSPLANT',expected,*order)
+    reverse = ['foundation','ark','replay','edition','publish','guard','native','watch']
+    assert set(reverse)==set(heads)
+    for order in (list(heads),reverse):
+        rebased = base
+        for key in order:
+            rebased = transplant(rebased,heads[key])
+        assert git('rev-parse',rebased+'^{tree}')==expected
+        print('TRANSPLANT',expected,*order)
     return tip
 
 
 if __name__=='__main__':
     heads = json.loads(Path('recut/heads.json').read_bytes())
-    full = os.environ['LABEL']=='ubuntu-24.04'
-    tip = assemble(heads,os.environ['BASE'],os.environ['EXPECTED_TREE'],full)
-    git('worktree','add','-q','--detach','combined',tip)
-    if full:
-        for name,head in heads.items():
-            git('worktree','add','-q','--detach','case-'+name,head)
+    tip = assemble(heads,os.environ['BASE'],os.environ['EXPECTED_TREE'])
+    git('-c','core.autocrlf=false','worktree','add','-q','--detach','combined',tip)
+    for name,head in heads.items():
+        git('-c','core.autocrlf=false','worktree','add','-q','--detach','case-'+name,head)
     print('MERGED',tip,os.environ['EXPECTED_TREE'])

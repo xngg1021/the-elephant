@@ -1,11 +1,11 @@
 name: Elephant refactor checks
 on:
   push:
-    branches: [ci/elephant-recut]
+    branches: [ci/elephant-full-v2]
 permissions:
   contents: read
 env:
-  EXPECTED_TREE: 6e0ca97e9b9ceaecea85dc2144e59ff31a258f89
+  EXPECTED_TREE: eb52d90c972ead655d7bb7aa41cc40b0b5534803
   OPS: df63daf2dfde77d190908081e4067e997b0052b8
   BASE: 1ea30bfb7baaa93eb759e6866c1107f3a4c550bd
   LEDGER: 127b0834122582f4247384ba65c2ddde7bed2aeb
@@ -28,9 +28,10 @@ jobs:
           - {risk: apple-fs, os: macos-15, arch: arm64, py: '3.12'}
           - {risk: lower-bound, os: ubuntu-24.04-arm, arch: arm64, py: '3.11'}
           - {risk: native-wheels, os: windows-11-arm, arch: arm64, py: '3.14'}
+          - {risk: python-313, os: ubuntu-24.04, arch: x64, py: '3.13'}
     name: ${{ matrix.risk }} / ${{ matrix.os }} / ${{ matrix.py }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 24
+    timeout-minutes: 85
     env:
       LABEL: ${{ matrix.os }}
       PY_VERSION: ${{ matrix.py }}
@@ -59,12 +60,15 @@ jobs:
         run: |
           set -euo pipefail
           git archive "$TOOLS" native | tar -xf -
+          git config core.autocrlf false
+          git config core.longpaths true
           git show "$DISPATCH:check_task_dispatch.py" > dispatch.py
           git -c core.autocrlf=false worktree add -q --detach ledger "$LEDGER"
           git -c core.autocrlf=true worktree add -q --detach converted "$LEDGER"
           python -X utf8=0 -c 'import sys; sys.path.insert(0,"native"); import campaign as c; print("PLATFORM", c.identity(), "case-sensitive",c.probe_fs()); c.require(c.checkout(c.Path("ledger")) == c.checkout(c.Path("converted")), "EOL drift")'
           python recut/assemble.py
           python recut/layers.py combined
+          python -c "import sys; assert sys.flags.optimize == 0"
           python -m venv seat
           python -c "import pathlib,os; print(pathlib.Path('seat', 'Scripts' if os.name == 'nt' else 'bin').resolve())" >> "$GITHUB_PATH"
       - name: Replay watcher and guard in their merge order without network
@@ -84,7 +88,6 @@ jobs:
           path: chain
           persist-credentials: false
       - name: Standalone ledger and all 74 pins
-        if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
         run: |
           set -euo pipefail
           test "$(git -C chain rev-parse HEAD)" = "$CHAIN"
@@ -107,12 +110,12 @@ jobs:
           python -m pip check
           python -c 'import numpy, scipy, statsmodels, academic_research_kernel; print("ABI", numpy.__version__, scipy.__version__, statsmodels.__version__)'
       - name: Run the independent candidates and integrated tree
-        run: python recut/suite.py
+        run: |
+          python -m pytest -p no:cacheprovider -q recut/test_contract.py
+          python recut/suite.py
       - name: Reconstruct both ledger histories and compare every original byte
-        if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
         run: python recut/ledger.py "$OPS" "$LEDGER" combined
       - name: Dispatch identical paths to two real task workspaces
-        if: matrix.risk == 'integration' || matrix.risk == 'apple-fs' || matrix.risk == 'native-wheels'
         working-directory: combined
         env:
           HERMES_AGENT_ROOT: ${{ github.workspace }}/host
@@ -121,3 +124,21 @@ jobs:
           python -m pip install -q --only-binary=:all: --target ../extra -r ../native/dispatch.txt
           export CANDIDATE="$(git rev-parse HEAD)"
           PYTHONPATH="$(python -c 'from pathlib import Path; print(Path("../extra").resolve())')" python ../dispatch.py
+      - name: Save evidence from every suite, even on a failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-${{ matrix.risk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            reports/*.xml
+            reports/*.json
+            ledger.xml
+          if-no-files-found: error
+          retention-days: 7
+  complete:
+    name: full-candidate-gate
+    needs: risks
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.risks.result }}" = success
