@@ -10,7 +10,7 @@ Never "chance" the check for intent: the measurement prints as-is; a short
 note measures as a short note. The record binds the post to its numbers.
 Usage:
   python3 bot/gate_post.py <comment-file.md> \
-      --repo c0wb0yp0tat0/the-elephant --issue 6 [--post]
+      --repo c0wb0yp0tat0/the-elephant --issue 6 --process-map <map> [--post]
 """
 from __future__ import annotations
 
@@ -28,11 +28,10 @@ import tempfile
 import operations
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from bot.bundles import publish_pair
+
 ARK = os.environ.get("ARK", "academic-research-kernel")
-MAP = os.environ.get(
-    "ELEPHANT_PROCESS_MAP",
-    str(ROOT.parent.parent / "drop" / "rfc143379-20261125-reply-stage" / "PROCESS-MAP-20261206.md"),
-)
 CHECKERS = ["40-8-reply-check.py", "40-8-reply-strict.py", "lp-loop-check.py"]
 DEPENDENCIES = ["map_40_8.py", "check-40-8-map.py"]
 
@@ -116,7 +115,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
                           "provenance": json.dumps(provenance, sort_keys=True)}}
     artifact, claim, decision = f"comment-{short}-{scope}", f"c-{short}-{scope}", f"d-{short}-{scope}"
     def run(*a):
-        subprocess.run([ARK, "ledger", "--db", str(db), *a], check=True, capture_output=True, text=True, timeout=180)
+        return subprocess.run([ARK, "ledger", "--db", str(db), *a], check=True, capture_output=True,
+                              text=True, timeout=180).stdout
     if not completed_record(db, artifact, claim, decision, payload, url):
         run("--action", "register-artifact", "--artifact-id", artifact, "--artifact-kind", "computation_artifact",
             "--locator", url, "--payload-json", json.dumps(payload))
@@ -128,10 +128,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
             "--title", f"Post comment {short}", "--rationale", "Measured by 40/8 trio and recorded in the kernel before posting.",
             "--status", "active", "--verdict", "positive")
     prefix = f"comment-{short}-{scope}"
-    run("--action", "export-ceg", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-ceg.json"))
-    run("--action", "validate-ceg", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-validation.json"))
-    run("--action", "export-decisions", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-decisions.json"))
-    run("--action", "validate-decisions", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-decisions-validation.json"))
+    bundle = publish_pair(run, ROOT / "bot" / "receipts", prefix)
+    print(f"[kernel] validated final bytes in {bundle['directory']}")
     print(f"[kernel] recorded {short} in {db.name}")
 
 
@@ -188,8 +186,11 @@ def main() -> int:
     ap.add_argument("--issue", required=True)
     ap.add_argument("--post", action="store_true", help="post after measure + record (default: measure and record without posting)")
     ap.add_argument("--ops-ref", default="origin/ops-state")
-    ap.add_argument("--process-map", type=Path, default=Path(MAP))
+    ap.add_argument("--process-map", type=Path, default=os.environ.get("ELEPHANT_PROCESS_MAP"),
+                    help="measurement input; required unless ELEPHANT_PROCESS_MAP is set")
     args = ap.parse_args()
+    if args.process_map is None:
+        ap.error("supply --process-map or ELEPHANT_PROCESS_MAP")
 
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or not re.fullmatch(r"[1-9][0-9]*", args.issue):
         ap.error("invalid GitHub repository or issue")

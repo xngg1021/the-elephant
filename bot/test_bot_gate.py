@@ -68,8 +68,8 @@ def test_publisher_does_not_record_or_post_when_checkers_are_missing(monkeypatch
         assert command[0] != "gh", "test must never call GitHub"
         return real_run(command, *args, **kwargs)
     monkeypatch.setattr(gate_post.subprocess, "run", safe_run)
-    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--repo", "sample/project", "--issue", "1",
-                                     "--ops-ref", "HEAD", "--process-map", str(draft), "--post"])
+    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--process-map", str(draft), "--repo", "sample/project", "--issue", "1",
+                                     "--ops-ref", "HEAD", "--post"])
     with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
         gate_post.main()
     assert calls == []
@@ -154,7 +154,7 @@ def test_publisher_freezes_source_bytes_for_measurement_and_record(monkeypatch, 
         seen["sha"] = sha
     monkeypatch.setattr(gate_post, "measure", measure)
     monkeypatch.setattr(gate_post, "kernel_record", record)
-    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--repo", "sample/project", "--issue", "1"])
+    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--process-map", str(draft), "--repo", "sample/project", "--issue", "1"])
     assert gate_post.main() == 0
     assert seen["measured"] == seen["recorded"] == b"original\n"
     assert seen["sha"] == hashlib.sha256(b"original\n").hexdigest()
@@ -164,25 +164,32 @@ def test_publisher_ledger_ids_include_repository_and_reject_legacy_collision(mon
     root = tmp_path / "engine"
     (root / "bot").mkdir(parents=True)
     monkeypatch.setattr(gate_post, "ROOT", root)
-    artifacts, exports = [], []
-    def fake_run(command, **kwargs):
-        if "--artifact-id" in command and "--action" in command and command[command.index("--action") + 1] == "register-artifact":
-            artifacts.append(command[command.index("--artifact-id") + 1])
-        if "--output" in command:
-            exports.append(command[command.index("--output") + 1])
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-    monkeypatch.setattr(gate_post.subprocess, "run", fake_run)
-    sha = hashlib.sha256(b"same").hexdigest()
-    gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/a/one/issues/7", {}, {})
-    gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/b/two/issues/7", {}, {})
-    assert artifacts[0] != artifacts[1]
-    assert len(set(exports)) == 8
+    # Observe the real bundles: the exporter validates their final bytes, so a
+    # subprocess double returning exit 0 without writing files is insufficient.
+    draft = tmp_path / "draft"
+    draft.write_bytes(b"same")
+    sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+    for repo in ("a/one", "b/two"):
+        gate_post.kernel_record(draft, sha, f"https://github.com/{repo}/issues/7", {}, {})
+    dirs = list((root / "bot" / "receipts").iterdir())
+    assert len(dirs) == 2
+    assert all(len(list(d.glob("*.json"))) == 4 for d in dirs)
+    from kernel.ark import validate_pair
+    for directory in dirs:
+        graph, = directory.glob("*-ceg.json")
+        ledger, = directory.glob("*-decisions.json")
+        validate_pair(graph, ledger)
     with sqlite3.connect(root / "bot" / "ledger.db") as db:
+        assert db.execute("SELECT COUNT(*), COUNT(DISTINCT artifact_id) FROM artifacts").fetchone() == (2, 2)
+    legacy = tmp_path / "legacy"
+    (legacy / "bot").mkdir(parents=True)
+    monkeypatch.setattr(gate_post, "ROOT", legacy)
+    with sqlite3.connect(legacy / "bot" / "ledger.db") as db:
         db.execute("CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY)")
         db.execute("INSERT INTO artifacts VALUES (?)", (f"comment-{sha[:12]}-i7",))
     with pytest.raises(RuntimeError, match="legacy"):
         gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/a/one/issues/7", {}, {})
-    assert len(artifacts) == 2
+    assert not list((legacy / "bot" / "receipts").iterdir())
 
 
 def test_publisher_recovers_lost_response_and_ignores_forged_marker(monkeypatch):
@@ -240,7 +247,7 @@ def test_publisher_measures_the_exact_marked_publication(monkeypatch, tmp_path):
     monkeypatch.setattr(gate_post, "measure", measure)
     monkeypatch.setattr(gate_post, "kernel_record", record)
     monkeypatch.setattr(gate_post, "publish", publish)
-    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--repo", "A/Repo", "--issue", "7", "--post"])
+    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--process-map", str(draft), "--repo", "A/Repo", "--issue", "7", "--post"])
     assert gate_post.main() == 0
     assert seen["measured"] == seen["recorded"][0] == seen["published"]
     assert seen["recorded"][1] == hashlib.sha256(seen["published"]).hexdigest()
@@ -1969,7 +1976,7 @@ def test_verify_job_installs_every_module_its_test_run_imports():
     dependencies = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8")
     packages = {re.split(r"[<>=!~;\s]", line.strip())[0].lower() for line in dependencies.splitlines()
                 if line.strip() and not line.lstrip().startswith("#")}
-    assert {"pytest", "markdown", "bleach", "pyyaml"} <= packages
+    assert {"pytest", "markdown", "bleach", "pyyaml", "academic-research-kernel"} <= packages
 
 
 def test_main_posts_once_even_when_the_state_commit_is_lost(monkeypatch, tmp_path):
