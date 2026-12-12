@@ -10,6 +10,30 @@ import json
 import re
 
 
+def stage_batch_state(root, dst, *, required=False):
+    """Stage the runner's edit, not the potentially stale snapshot it started with."""
+    source = root / "bot/batch-state.json"
+    if not required and not source.exists():
+        return
+    target = dst / source.name
+    baseline = root / ".batch-state-base"
+    local = source.read_bytes()
+    if baseline.exists():
+        ledger = target.read_bytes() if target.exists() else b"{}\n"
+        base = baseline.read_bytes()
+        if local == base or local == ledger:
+            return
+        if ledger != base:
+            raise RuntimeError("batch-state.json changed in both the runner and ledger; retry from a fresh restore")
+    elif target.exists():
+        if local != target.read_bytes():
+            raise RuntimeError("missing batch-state baseline for a different ledger; retry from a fresh restore")
+        return
+    elif required and local == b"{}\n":
+        return  # the restore step synthesizes this default for an absent batch
+    target.write_bytes(local)
+
+
 def validate_comment_page(rows, page, seen):
     if not isinstance(rows, list):
         raise RuntimeError(f"comments API returned a non-list payload on page {page}")
