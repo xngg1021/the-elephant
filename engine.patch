@@ -1,0 +1,1639 @@
+diff --git a/bot/README.md b/bot/README.md
+index 80ee11b17ba0514dc2c1e268b034e1e67e6f294a..db3d6fcc029a9aec09ebdeabe3bc7b81dd821b8d 100644
+--- a/bot/README.md
++++ b/bot/README.md
+@@ -10,7 +10,7 @@
+ - **Diff:** state-file snapshot; only changes print. First run baselines and announces.
+ - **Verify:** the rig's instruments run on change — read-restore envelope (portable-instrument-kit `RUN.sh`), WASI case table (enforcement-evidence `xcheck.py`), proto battery. Logs land in `bot/receipts/`. In CI all three run from pinned-ref checkouts, and the WASI comparator's runtime-failure regression runs before verification; locally they run from the rig's kit clones (`ELEPHANT_READ_RESTORE_KIT` / `ELEPHANT_ENFORCEMENT_KIT` / `KVNLOO_PLUGIN_CORE` override). CI summarizes instrument results and warns on instrument failures or missing instrument receipts without blocking the watcher; annotations are not guaranteed alerts. If the verification step itself crashes and the receipts file is unreadable, the verify job fails closed on purpose and that run's watch job is skipped — re-run the workflow to recover. Because this policy is warn-not-block, the `required-instruments` comparative probe is intentionally ineligible for `kernel/merge_receipt.py` receipts on this tree — `capture()` fails loudly (`invalid observation`) if its `cases.json` entry is revised, and `bot/test_kernel_merge_receipt.py::test_capture_refuses_policy_divergent_case_loudly` pins that boundary.
+ - **Kernel:** `record_digest.py` registers the digest as a computation artifact, adds a decision claim, and exports CEG + decision-ledger receipts to `bot/receipts/`.
+-- **Human gate:** a private GitHub issue in this repo, assigned to `@c0wb0yp0tat0`, updated only on changes. No Telegram, no extra dashboard.
++- **Human gate:** the watch issue in the running repository. On the public upstream, issue #1 and its comments are public. Keep private data out of the digest. No Telegram, no extra dashboard.
+ - **Upstream:** read-only during normal watching; `--approve` can post an explicitly owner-approved comment when run with upstream write credentials.
+ 
+ ## Usage
+diff --git a/bot/backlog_watch.py b/bot/backlog_watch.py
+index eda3349aa7334feb123fcec3bca4e4e719b15f29..2ef192ba5234bade96dd983b0d39f0a6a3687b72 100644
+--- a/bot/backlog_watch.py
++++ b/bot/backlog_watch.py
+@@ -296,13 +296,17 @@ def render_markdown(digest: dict) -> str:
+     card_path = ROOT / "bot" / "receipts" / "latest-card.json"
+     if card_path.exists():
+         card = json.loads(card_path.read_text(encoding="utf-8"))
+-        mech = card.get("mechanisms", {})
++        mech = card.get("mechanisms") or {}
++        fired, required = mech.get("fired"), mech.get("required", 40)
++        measured = (type(fired) is int and type(required) is int and required > 0
++                    and 0 <= fired <= required)
++        composition = f"{fired}/{required} fired" if measured else "not measured"
+         kern = card.get("kernel", {})
+         lines += [
+             "",
+             "## Verification card",
+             "",
+-            f"- 40/8 composition: **{mech.get('fired', 0)}/{mech.get('required', 40)} fired** (`{card.get('run_record', 'run-record.md')}`)",
++            f"- 40/8 composition: **{composition}** (`{card.get('run_record', 'run-record.md')}`)",
+             f"- Kernel: CEG **{'valid' if kern.get('ceg_valid') else 'INVALID'}**, decisions **{'valid' if kern.get('decisions_valid') else 'INVALID'}** ({kern.get('decision_count')} decisions / {kern.get('event_count')} events)",
+             f"- Digest sha256: `{card.get('digest_sha256', '')[:16]}…`",
+         ]
+@@ -407,8 +411,7 @@ def _commit_ops_state(root: Path | None = None, *, state_path: Path | None = Non
+             dst.mkdir(parents=True, exist_ok=True)
+             if chosen.exists():
+                 (dst / "state.json").write_bytes(chosen.read_bytes())  # the state this run actually selected, not the default path
+-            if (root / "bot" / "batch-state.json").exists():
+-                (dst / "batch-state.json").write_bytes((root / "bot" / "batch-state.json").read_bytes())
++            operations.stage_batch_state(root, dst)
+             for sub in ("receipts", "outbox", "reports", "batches"):
+                 if (root / "bot" / sub).exists():
+                     shutil.copytree(root / "bot" / sub, dst / sub, dirs_exist_ok=True)
+@@ -439,9 +442,14 @@ def _commit_ops_state(root: Path | None = None, *, state_path: Path | None = Non
+                     if (dst / "state.json").exists():
+                         chosen.parent.mkdir(parents=True, exist_ok=True)
+                         chosen.write_bytes((dst / "state.json").read_bytes())
+-                    if (dst / "batch-state.json").exists():
++                    batch = dst / "batch-state.json"
++                    base = root / ".batch-state-base"
++                    if batch.exists() or base.exists():
++                        restored = batch.read_bytes() if batch.exists() else b"{}\n"
+                         (root / "bot").mkdir(parents=True, exist_ok=True)
+-                        (root / "bot" / "batch-state.json").write_bytes((dst / "batch-state.json").read_bytes())
++                        (root / "bot" / batch.name).write_bytes(restored)
++                        if base.exists():
++                            base.write_bytes(restored)
+                     for sub in ("receipts", "outbox", "reports", "batches"):
+                         if (dst / sub).exists():
+                             shutil.copytree(dst / sub, root / "bot" / sub, dirs_exist_ok=True)
+diff --git a/bot/gate_post.py b/bot/gate_post.py
+index 4165c8fcd997df2bfd52d3fdebb5c7e0e184f583..5209a69822c8fd764d9334223e225c4b8a144e42 100644
+--- a/bot/gate_post.py
++++ b/bot/gate_post.py
+@@ -28,6 +28,9 @@ import tempfile
+ import operations
+ 
+ ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++from kernel.exports import publish_pair
++
+ ARK = os.environ.get("ARK", "academic-research-kernel")
+ MAP = os.environ.get(
+     "ELEPHANT_PROCESS_MAP",
+@@ -116,7 +119,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
+                           "provenance": json.dumps(provenance, sort_keys=True)}}
+     artifact, claim, decision = f"comment-{short}-{scope}", f"c-{short}-{scope}", f"d-{short}-{scope}"
+     def run(*a):
+-        subprocess.run([ARK, "ledger", "--db", str(db), *a], check=True, capture_output=True, text=True, timeout=180)
++        return subprocess.run([ARK, "ledger", "--db", str(db), *a], check=True, capture_output=True,
++                              text=True, timeout=180).stdout
+     if not completed_record(db, artifact, claim, decision, payload, url):
+         run("--action", "register-artifact", "--artifact-id", artifact, "--artifact-kind", "computation_artifact",
+             "--locator", url, "--payload-json", json.dumps(payload))
+@@ -128,10 +132,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
+             "--title", f"Post comment {short}", "--rationale", "Measured by 40/8 trio and recorded in the kernel before posting.",
+             "--status", "active", "--verdict", "positive")
+     prefix = f"comment-{short}-{scope}"
+-    run("--action", "export-ceg", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-ceg.json"))
+-    run("--action", "validate-ceg", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-validation.json"))
+-    run("--action", "export-decisions", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-decisions.json"))
+-    run("--action", "validate-decisions", "--output", str(ROOT / "bot" / "receipts" / f"{prefix}-decisions-validation.json"))
++    bundle = publish_pair(run, ROOT / "bot" / "receipts", prefix)
++    print(f"[kernel] validated final bytes in {bundle['directory']}")
+     print(f"[kernel] recorded {short} in {db.name}")
+ 
+ 
+diff --git a/bot/operations.py b/bot/operations.py
+index d17417a1ada22a097059b956bbcd1a85fc3dbac7..8d5191b65956a542129bd375cfb71da9a3b5a2ec 100644
+--- a/bot/operations.py
++++ b/bot/operations.py
+@@ -10,6 +10,24 @@ import json
+ import re
+ 
+ 
++def stage_batch_state(root, dst):
++    """Stage the runner's edit, not the potentially stale snapshot it started with."""
++    source = root / "bot/batch-state.json"
++    if not source.exists():
++        return
++    target = dst / source.name
++    baseline = root / ".batch-state-base"
++    local = source.read_bytes()
++    if baseline.exists():
++        base = baseline.read_bytes()
++        ledger = target.read_bytes() if target.exists() else b"{}\n"
++        if local == base or local == ledger:
++            return
++        if ledger != base:
++            raise RuntimeError("batch-state.json changed in both the runner and ledger; retry from a fresh restore")
++    target.write_bytes(local)
++
++
+ def validate_comment_page(rows, page, seen):
+     if not isinstance(rows, list):
+         raise RuntimeError(f"comments API returned a non-list payload on page {page}")
+diff --git a/bot/record_digest.py b/bot/record_digest.py
+index c5d03115f922ee368f4a96a772e72e66e7513279..78942cb5603cf628e94834283f9eb091cdbab26e 100644
+--- a/bot/record_digest.py
++++ b/bot/record_digest.py
+@@ -7,33 +7,35 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
+-import re
+-import shlex
+-import shutil
+ import subprocess
+ import sys
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ 
+ 
++sys.path.insert(0, str(ROOT))
++from kernel.exports import publish_pair
++
++
+ def main() -> int:
+     if len(sys.argv) != 3:
+         print("usage: record_digest.py <digest.json> <receipts-dir>", file=sys.stderr)
+         return 2
+-    digest_path = Path(sys.argv[1])
++    digest_path = Path(sys.argv[1]).resolve(strict=True)
+     receipts_dir = Path(sys.argv[2])
+     receipts_dir.mkdir(parents=True, exist_ok=True)
+-    digest = json.loads(digest_path.read_text(encoding="utf-8"))
+-    sha = hashlib.sha256(digest_path.read_bytes()).hexdigest()
++    raw = digest_path.read_bytes()
++    digest = json.loads(raw)
++    sha = hashlib.sha256(raw).hexdigest()
+     short = sha[:12]
+     # Machine-path-free locator: the ledger stores repo-relative references,
+     # never rig absolutes, so committed exports cannot leak host paths.
+     digest_relative = digest_path.relative_to(ROOT).as_posix()
+-    ark = shlex.split(os.environ.get("ARK", shutil.which("academic-research-kernel") or "academic-research-kernel"))
+-    db = str(Path(__file__).resolve().parent / "ledger.db")
++    db = ROOT / "bot" / "ledger.db"
++    ark = os.environ.get("ARK", "academic-research-kernel")
+ 
+     def run(*args: str) -> str:
+-        out = subprocess.run([*ark, "ledger", "--db", db, *args], capture_output=True, text=True, timeout=180)
++        out = subprocess.run([ark, "ledger", "--db", str(db), *args], capture_output=True, text=True, timeout=180)
+         if out.returncode != 0:
+             raise RuntimeError(out.stderr.strip() or out.stdout.strip())
+         return out.stdout
+@@ -55,18 +57,10 @@ def main() -> int:
+         "--title", f"Human review for backlog digest {short}",
+         "--rationale", "Read-only upstream digest; no comments, labels, closes, or assignments were written.",
+         "--status", "active", "--verdict", "positive")
+-    run("--action", "export-ceg", "--output", str(receipts_dir / f"digest-{short}-ceg.json"))
+-    ceg = json.loads(run("--action", "validate-ceg"))
+-    run("--action", "export-decisions", "--output", str(receipts_dir / f"digest-{short}-decisions.json"))
+-    # Committed exports must never carry machine paths: neutralize the rig root.
+-    for _f in (receipts_dir / f"digest-{short}-ceg.json", receipts_dir / f"digest-{short}-decisions.json"):
+-        _t = _f.read_text(encoding="utf-8").replace("/root/workspace", "<workspace>")
+-        _f.write_text(_t, encoding="utf-8")
+-    decisions = json.loads(run("--action", "validate-decisions"))
++    bindings = publish_pair(run, receipts_dir, f"digest-{short}")
+ 
+     # The composition table lives on ops-state (run-record.md), not main:
+     # this digest's integrity is its own artifact + kernel receipts, no prose.
+-    fired = None
+     run_record_sha = None
+ 
+     instruments = digest.get("receipts", {})
+@@ -79,13 +73,12 @@ def main() -> int:
+         "mechanisms": {"fired": None, "required": 40,
+                 "note": "composition table lives on ops-state; this card records digest + kernel integrity only"},
+         "kernel": {
+-            "ceg_valid": bool(ceg.get("valid")),
+-            "decisions_valid": bool(decisions.get("valid")),
+-            "decision_count": decisions.get("decision_count"),
+-            "event_count": decisions.get("event_count"),
++            **bindings,
++            "ceg_valid": True,
++            "decisions_valid": True,
+         },
+         "instruments": digest.get("receipts", {}),
+-        "human_gate": "private issue; no upstream writes",
++        "human_gate": "repository issue; no upstream writes",
+     }
+     card_path = receipts_dir / f"digest-{short}-card.json"
+     card_path.write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+@@ -96,7 +89,7 @@ def main() -> int:
+         (receipts_dir / "latest-batch-card.json").write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+     else:
+         (receipts_dir / "latest-card.json").write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+-    print(f"recorded digest {short}; card fired={fired}/40 ceg={card['kernel']['ceg_valid']} decisions={card['kernel']['decisions_valid']}")
++    print(f"recorded digest {short}; composition=not measured ceg={card['kernel']['ceg_valid']} decisions={card['kernel']['decisions_valid']}")
+     return 0 if card["kernel"]["ceg_valid"] and card["kernel"]["decisions_valid"] and not instruments_bad else 1
+ 
+ 
+diff --git a/bot/test_bot_gate.py b/bot/test_bot_gate.py
+index ec2eebae771c534f113006abe39659ab6016538e..d3d7b9d204919d5526cb160bad46738e68b24416 100644
+--- a/bot/test_bot_gate.py
++++ b/bot/test_bot_gate.py
+@@ -164,25 +164,27 @@ def test_publisher_ledger_ids_include_repository_and_reject_legacy_collision(mon
+     root = tmp_path / "engine"
+     (root / "bot").mkdir(parents=True)
+     monkeypatch.setattr(gate_post, "ROOT", root)
+-    artifacts, exports = [], []
+-    def fake_run(command, **kwargs):
+-        if "--artifact-id" in command and "--action" in command and command[command.index("--action") + 1] == "register-artifact":
+-            artifacts.append(command[command.index("--artifact-id") + 1])
+-        if "--output" in command:
+-            exports.append(command[command.index("--output") + 1])
+-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+-    monkeypatch.setattr(gate_post.subprocess, "run", fake_run)
+-    sha = hashlib.sha256(b"same").hexdigest()
+-    gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/a/one/issues/7", {}, {})
+-    gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/b/two/issues/7", {}, {})
+-    assert artifacts[0] != artifacts[1]
+-    assert len(set(exports)) == 8
++    # Observe the real bundles: the exporter validates their final bytes, so a
++    # subprocess double returning exit 0 without writing files is insufficient.
++    draft = tmp_path / "draft"
++    draft.write_bytes(b"same")
++    sha = hashlib.sha256(draft.read_bytes()).hexdigest()
++    for repo in ("a/one", "b/two"):
++        gate_post.kernel_record(draft, sha, f"https://github.com/{repo}/issues/7", {}, {})
++    dirs = list((root / "bot" / "receipts").iterdir())
++    assert len(dirs) == 2
++    assert all(len(list(d.glob("*.json"))) == 4 for d in dirs)
+     with sqlite3.connect(root / "bot" / "ledger.db") as db:
++        assert db.execute("SELECT COUNT(DISTINCT artifact_id) FROM artifacts").fetchone() == (2,)
++    legacy = tmp_path / "legacy"
++    (legacy / "bot").mkdir(parents=True)
++    monkeypatch.setattr(gate_post, "ROOT", legacy)
++    with sqlite3.connect(legacy / "bot" / "ledger.db") as db:
+         db.execute("CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY)")
+         db.execute("INSERT INTO artifacts VALUES (?)", (f"comment-{sha[:12]}-i7",))
+     with pytest.raises(RuntimeError, match="legacy"):
+         gate_post.kernel_record(tmp_path / "draft", sha, "https://github.com/a/one/issues/7", {}, {})
+-    assert len(artifacts) == 2
++    assert not list((legacy / "bot" / "receipts").iterdir())
+ 
+ 
+ def test_publisher_recovers_lost_response_and_ignores_forged_marker(monkeypatch):
+diff --git a/conversions/54572-fuzzy-guard/__init__.py b/conversions/54572-fuzzy-guard/__init__.py
+index 7652548d17ec67fe43e906674c5792170c4925bd..86017ca44cd9585b9f04a98cd6638032e7d47868 100644
+--- a/conversions/54572-fuzzy-guard/__init__.py
++++ b/conversions/54572-fuzzy-guard/__init__.py
+@@ -6,9 +6,8 @@ re-reads the target file on disk, allows unique exact matches (or ``>= 1`` when
+ ``replace_all`` is true) and unique structure-preserving whitespace-only matches,
+ and blocks all other replace-mode calls with Hermes's real veto directive
+ ``{"action": "block", "message": ...}`` before Hermes's fuzzy fallback
+-(issue #54572) can run. V4A ``patch`` calls, unknown shapes, and
+-missing/unreadable files pass through and log once per reason; non-``patch``
+-tools pass through silently.
++(issue #54572) can run. Non-local targets and V4A update hunks are blocked;
++unknown shapes and missing local files defer to native errors.
+ """
+ from __future__ import annotations
+ 
+@@ -20,10 +19,10 @@ __all__ = ["apply_guard", "on_pre_tool_call", "preflight_patch_call", "register"
+ 
+ 
+ def on_pre_tool_call(
+-    tool_name: str = "", args: Optional[dict[str, Any]] = None, **_
++    tool_name: str = "", args: Optional[dict[str, Any]] = None, task_id: str = "", **_
+ ) -> Optional[dict[str, str]]:
+     """pre_tool_call consumer: Option 1 preflight for replace-mode patch."""
+-    return preflight_patch_call(tool_name=tool_name, args=args)
++    return preflight_patch_call(tool_name=tool_name, args=args, task_id=task_id or "default")
+ 
+ 
+ def register(ctx) -> None:
+diff --git a/conversions/54572-fuzzy-guard/fuzzy_guard_core.py b/conversions/54572-fuzzy-guard/fuzzy_guard_core.py
+index 7b34458f649981892369f5ce6205040f8ff42c33..a32a97837d27fa631aa396a4a6b0385801a316c4 100644
+--- a/conversions/54572-fuzzy-guard/fuzzy_guard_core.py
++++ b/conversions/54572-fuzzy-guard/fuzzy_guard_core.py
+@@ -4,27 +4,11 @@ Zero host imports. Contains two distinct pieces:
+ 
+ 1. **Live Option 1 structure-preserving whitespace-only matcher
+    (``find_whitespace_only_matches``):**
+-   Pure O(N) line-level scan used by ``hermes_adapter.preflight_patch_call``
+-   after the fast O(N) exact-match check finds ``count == 0``. Matches only
+-   contiguous line windows where every line has byte-identical text after
+-   stripping leading/trailing ASCII spaces/tabs (no NFKC, no inner-whitespace
+-   folding, no fuzzy character tolerance) AND relative indentation structure
+-   across all non-empty lines is strictly preserved (with single-line matches
+-   requiring exact leading whitespace, allowing only trailing-whitespace/CRLF
+-   drift).
+-
+-   Option 1 policy implemented by this plugin:
+-   - ``pre_tool_call`` re-reads the target file on disk for replace-mode
+-     ``patch`` calls (``path`` + ``old_string``).
+-   - Allows unique exact matches (``count == 1``, or ``count >= 1`` when
+-     ``replace_all`` is true) and unique structure-preserving whitespace-only
+-     matches (or ``>= 1`` with zero structurally-mismatched stripped collisions
+-     when ``replace_all`` is true).
+-   - Blocks all other replace-mode ``patch`` calls with Hermes's real veto
+-     directive ``{"action": "block", "message": ...}``.
+-   - V4A ``patch`` calls (``patch`` key), unknown/incomplete shapes, and
+-     unreadable/missing/non-UTF-8 files pass through untouched and log once per
+-     reason.
++   After the exact-match fast path, search whole-line tokens with KMP. Reject
++   intersecting candidates and count broad host whitespace collisions without
++   authorizing non-ASCII drift. Within disjoint candidates, check indentation
++   order and the literal prefix transfer used by the host. Single-line edits
++   require identical leading whitespace.
+ 
+ 2. **Advisory / PR #54575 reference similarity floor (``normalized_similarity``,
+    ``guard_matches``):**
+@@ -68,17 +52,46 @@ SIMILARITY_STRATEGIES = frozenset({"block_anchor", "context_aware"})
+ FUZZY_CONTENT_FLOOR = 0.90
+ 
+ 
+-def _split_lines_lf(text: str) -> list[str]:
+-    """Split on LF, removing a single final LF without splitting on Unicode separators."""
+-    if text.endswith("\n"):
+-        text = text[:-1]
+-    return text.split("\n")
+-
+-
+ def _strip_cr(line: str) -> str:
+     return line[:-1] if line.endswith("\r") else line
+ 
+ 
++def _matching_windows(lines, pattern):
++    """KMP over line tokens; yield overlapping starts in ascending order."""
++    failure = [0] * len(pattern)
++    j = 0
++    for i in range(1, len(pattern)):
++        while j and pattern[i] != pattern[j]:
++            j = failure[j - 1]
++        j += pattern[i] == pattern[j]
++        failure[i] = j
++    j = 0
++    for i, token in enumerate(lines):
++        while j and token != pattern[j]:
++            j = failure[j - 1]
++        j += token == pattern[j]
++        if j == len(pattern):
++            yield i + 1 - j
++            j = failure[j - 1]
++
++
++def _prefix(line: str) -> str:
++    return line[:len(line) - len(line.lstrip(" \t"))]
++
++
++def _safe_reanchor(old: list[str], actual: list[str], replacement: list[str]) -> bool:
++    base, target = old[0], actual[0]
++    if base == target:  # Hermes returns the replacement untouched.
++        return True
++    # Never let Hermes clamp a shallower line, mix tabs/spaces or change
++    # relative offsets while transplanting the first line's literal prefix.
++    kinds = set("".join(old + actual + replacement))
++    return (len(kinds) <= 1
++            and all(p.startswith(base) and q == target + p[len(base):]
++                    for p, q in zip(old, actual))
++            and all(p.startswith(base) for p in replacement))
++
++
+ def _indent_cols(line: str) -> int:
+     """Visual indentation width of a non-empty line (tabs expanded at 4-col stops)."""
+     ws_len = len(line) - len(line.lstrip(" \t"))
+@@ -92,7 +105,7 @@ def _indent_ranks(indents: list[int]) -> tuple[int, ...]:
+ 
+ 
+ def _find_whitespace_only_matches_checked(
+-    content: str, old_string: str
++    content: str, old_string: str, new_string: str = ""
+ ) -> tuple[list[tuple[int, int]], int]:
+     """O(N) scan for structure-preserving whitespace-only line-window matches.
+ 
+@@ -109,15 +122,15 @@ def _find_whitespace_only_matches_checked(
+     if not old_string or not old_string.strip(" \t\r\n"):
+         return ([], 0)
+ 
+-    old_lines = [_strip_cr(ln) for ln in _split_lines_lf(old_string)]
++    old_lines = [_strip_cr(ln) for ln in old_string.split("\n")]
+     m = len(old_lines)
+     old_stripped = [ln.strip(" \t") for ln in old_lines]
+     non_empty = [k for k, s in enumerate(old_stripped) if s]
+     if not non_empty:
+         return ([], 0)
+ 
+-    anchor_k = non_empty[0]
+-    anchor_text = old_stripped[anchor_k]
++    old_prefixes = [_prefix(old_lines[k]) for k in non_empty]
++    replacement = [_prefix(line) for line in new_string.split("\n") if line.strip()]
+     single_mode = len(non_empty) == 1
+     single_rstrip = old_lines[non_empty[0]].rstrip(" \t") if single_mode else ""
+     old_ranks = (
+@@ -126,7 +139,7 @@ def _find_whitespace_only_matches_checked(
+         else _indent_ranks([_indent_cols(old_lines[k]) for k in non_empty])
+     )
+ 
+-    raw_lines = _split_lines_lf(content)
++    raw_lines = content.split("\n")
+     n = len(raw_lines)
+     if m > n:
+         return ([], 0)
+@@ -137,37 +150,36 @@ def _find_whitespace_only_matches_checked(
+     matches: list[tuple[int, int]] = []
+     structural_mismatches = 0
+     line_starts: list[int] | None = None
+-    limit = n - m + 1
+-
+-    for i in range(limit):
+-        if cmp_lines[i + anchor_k].strip(" \t") != anchor_text:
+-            continue
+-        matched_text = True
+-        for k in range(m):
+-            if cmp_lines[i + k].strip(" \t") != old_stripped[k]:
+-                matched_text = False
+-                break
+-        if not matched_text:
++    previous_end = 0
++    for i in _matching_windows((line.strip() for line in raw_lines), [line.strip() for line in old_lines]):
++        if line_starts is None:
++            line_starts = [0] * (n + 1)
++            pos = 0
++            for idx, ln in enumerate(raw_lines):
++                pos += len(ln) + 1
++                line_starts[idx + 1] = pos
++        start = line_starts[i]
++        end = min(len(content), line_starts[i + m] - 1)
++        if start < previous_end:
++            # No replacement policy can authorize two intersecting windows.
++            return ([], 1)
++        previous_end = end
++        if any(cmp_lines[i + k].strip(" \t") != token for k, token in enumerate(old_stripped)):
++            # Hermes strips Unicode whitespace too: count such collisions but
++            # do not authorize modifying them as ASCII formatting drift.
++            structural_mismatches += 1
+             continue
+-
+         if single_mode:
+             if cmp_lines[i + non_empty[0]].rstrip(" \t") != single_rstrip:
+                 structural_mismatches += 1
+                 continue
+         else:
+             file_indents = [_indent_cols(cmp_lines[i + k]) for k in non_empty]
+-            if _indent_ranks(file_indents) != old_ranks:
++            if (_indent_ranks(file_indents) != old_ranks or not _safe_reanchor(
++                    old_prefixes, [_prefix(cmp_lines[i + k]) for k in non_empty], replacement)):
+                 structural_mismatches += 1
+                 continue
+ 
+-        if line_starts is None:
+-            line_starts = [0] * (n + 1)
+-            pos = 0
+-            for idx, ln in enumerate(raw_lines):
+-                pos += len(ln) + 1
+-                line_starts[idx + 1] = pos
+-        start = line_starts[i]
+-        end = min(len(content), line_starts[i + m] - 1)
+         matches.append((start, end))
+ 
+     return (matches, structural_mismatches)
+diff --git a/conversions/54572-fuzzy-guard/hermes_adapter.py b/conversions/54572-fuzzy-guard/hermes_adapter.py
+index f1ed0b98fdd09b1e1061396e479e3695b93fda14..18a398c83aca0e4a4111c73cfc23258be8577a6b 100644
+--- a/conversions/54572-fuzzy-guard/hermes_adapter.py
++++ b/conversions/54572-fuzzy-guard/hermes_adapter.py
+@@ -11,24 +11,11 @@ Two distinct seams live here:
+    ``{"action": "block", "message": "<non-empty>"}``, ``"approve"``, or
+    ``"modify"``.
+ 
+-   Preflight policy for replace-mode ``patch`` calls:
+-   - Fast O(N) C-level exact match check (``content.count(old_string)``):
+-     - ``replace_all=True`` and ``count >= 1`` -> allow (``None``).
+-     - ``replace_all=False`` and ``count == 1`` -> allow (``None``).
+-     - ``replace_all=False`` and ``count > 1`` -> block.
+-   - When ``count == 0``: O(N) line-level structure-preserving whitespace-only
+-     check (``find_whitespace_only_matches``):
+-     - Unique match (or ``>= 1`` with ``replace_all=True`` and zero structurally
+-       mismatched stripped collisions) -> allow (``None``) so legitimate
+-       indentation/whitespace-only drift still applies via Hermes's ``patch``.
+-     - Zero matches, structural indentation mismatch, or ambiguous matches
+-       (``> 1`` with ``replace_all=False``) -> block with
+-       ``{"action": "block", "message": ...}``.
+-   - Pass-throughs (returning ``None``):
+-     - Non-``patch`` tools (silent pass-through).
+-     - V4A ``patch`` calls (``patch`` key), unknown/incomplete ``patch`` shapes,
+-       and unreadable/missing/non-UTF-8 files -> pass through and log once per
+-       reason so Hermes emits its native behavior/errors without log spam.
++   Replace-mode calls use the task's local workspace and the host's BOM-free
++   byte-decoded view of the file. Exact matches take precedence. Fallback
++   requires safe, disjoint whole-line matches; remote namespaces and V4A
++   update hunks cannot be inspected safely by this hook and are blocked.
++   Ambiguous shapes are left to the host's argument validator.
+ 
+ 2. ``apply_guard(strategy_name, matches, content, old_string)`` — the advisory /
+    PR #54575 reference seam for callers studying or patching
+@@ -39,6 +26,7 @@ from __future__ import annotations
+ 
+ import logging
+ import os
++import re
+ from typing import Any, Optional
+ 
+ from .fuzzy_guard_core import (
+@@ -64,25 +52,27 @@ def _reset_passthrough_log_state() -> None:
+     _LOGGED_PASSTHROUGH_REASONS.clear()
+ 
+ 
++def _v4a_has_update(body: str) -> bool:
++    # Hermes uses the last Begin before the first End; both are optional.
++    has_update = False
++    for line in body.split("\n"):
++        if re.fullmatch(r"\*\*\*\s*End\s+Patch\s*", line):
++            break
++        if re.fullmatch(r"\*\*\*\s*Begin\s+Patch\s*", line):
++            has_update = False
++        elif re.match(r"\*\*\*\s*Update\s+File:", line):
++            has_update = True
++    return has_update
++
++
+ def preflight_patch_call(
+-    tool_name: str = "", args: Optional[dict[str, Any]] = None
++    tool_name: str = "", args: Optional[dict[str, Any]] = None, *, task_id: str = "default"
+ ) -> Optional[dict[str, str]]:
+     """Preflight a Hermes ``patch`` tool call at ``pre_tool_call`` time (Option 1).
+ 
+-    Returns ``{"action": "block", "message": ...}`` when a replace-mode
+-    ``patch`` call has neither a valid exact match nor a valid structure-preserving
+-    whitespace-only match (or matches ambiguously with ``replace_all`` false).
+-    Returns ``None`` to allow the call through:
+-    - for any tool other than ``patch``,
+-    - for V4A multi-file ``patch`` calls (logged once),
+-    - for non-dict or unknown/incomplete ``patch`` arg shapes (logged once),
+-    - when the target file cannot be read as UTF-8 (logged once, so Hermes's
+-      ``patch`` tool emits its native error),
+-    - when ``old_string`` has a valid exact match (``count == 1``, or
+-      ``count >= 1`` when ``replace_all`` is truthy),
+-    - when ``count == 0`` and ``old_string`` has a unique structure-preserving
+-      whitespace-only match (or ``>= 1`` with ``replace_all`` truthy and no
+-      structurally-mismatched stripped collisions).
++    Return a block directive for unsafe matches or unsupported namespaces;
++    return None to defer other tools, native argument/read errors, and safe
++    matches to Hermes. Preflight is a snapshot, not a lock on the later write.
+     """
+     if tool_name != "patch":
+         return None
+@@ -101,15 +91,17 @@ def preflight_patch_call(
+         and isinstance(old_string, str) and bool(old_string)
+     )
+ 
+-    # V4A mode (multi-file '*** Begin Patch' diffs) is explicitly passed through:
+-    # this preflight only inspects single-file replace-mode patch calls.
+-    patch_body = args.get("patch")
+-    if isinstance(patch_body, str) and patch_body.strip():
+-        if not has_replace_fields or args.get("mode") == "patch":
+-            _log_passthrough_once(
+-                "v4a_patch",
+-                "V4A multi-file patch call is not preflighted by fuzzy-guard; passing through",
+-            )
++    body = args.get("patch")
++    if isinstance(body, str) and body.strip():
++        replace_signal = bool(path) or bool(old_string)
++        mode = args.get("mode")
++        if replace_signal and mode not in ("replace", "patch"):
++            # Ambiguous shape: Hermes rejects it without touching any file.
++            return None
++        if not replace_signal or mode == "patch":
++            if _v4a_has_update(body):
++                return {"action": "block", "message": "[fuzzy-guard] V4A update hunks require replace-mode preflight."}
++            _log_passthrough_once("v4a_patch", "V4A call without update hunks")
+             return None
+ 
+     if not has_replace_fields:
+@@ -119,14 +111,30 @@ def preflight_patch_call(
+         )
+         return None
+ 
+-    resolved = os.path.expanduser(path)
+     try:
+-        with open(resolved, "r", encoding="utf-8", newline="") as fh:
+-            content = fh.read()
+-    except (OSError, UnicodeDecodeError) as exc:
++        from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
++        from terminal_backends.hosted_scope import hosted_scope
++    except ModuleNotFoundError as exc:
++        # Standalone cold API: only an absolute local path is self-identifying.
++        if exc.name != "terminal_backends" or not os.path.isabs(path) or os.getenv("TERMINAL_ENV", "local") != "local":
++            return {"action": "block", "message": "[fuzzy-guard] Workspace resolver unavailable."}
++        resolved = path
++    except ImportError:
++        return {"action": "block", "message": "[fuzzy-guard] Unsupported workspace resolver."}
++    else:
++        try:
++            if hosted_scope() is not None or _terminal_env_type_for_task(task_id) != "local":
++                return {"action": "block", "message": "[fuzzy-guard] Cannot inspect a non-local workspace."}
++            resolved = _resolve_path_for_task(path, task_id)
++        except Exception:
++            return {"action": "block", "message": "[fuzzy-guard] Cannot resolve target in the task workspace."}
++    try:
++        with open(resolved, "rb") as fh:
++            content = fh.read().decode("utf-8-sig", "surrogateescape")
++    except (OSError, ValueError) as exc:
+         _log_passthrough_once(
+             "unreadable_file",
+-            f"cannot read target file as UTF-8 ({type(exc).__name__}); passing through for native host error",
++            f"cannot read target file ({type(exc).__name__}); passing through for native host error",
+         )
+         return None
+ 
+@@ -150,7 +158,7 @@ def preflight_patch_call(
+ 
+     # count == 0: check O(N) strictly structure-preserving whitespace-only match.
+     ws_matches, structural_mismatches = _find_whitespace_only_matches_checked(
+-        content, old_string
++        content, old_string, args["new_string"] if isinstance(args.get("new_string"), str) else ""
+     )
+     if not ws_matches:
+         return {
+diff --git a/conversions/54572-fuzzy-guard/test_fuzzy_guard.py b/conversions/54572-fuzzy-guard/test_fuzzy_guard.py
+index 6d40e777ba56010d8aa964fedef516b4c1fb90d6..a48b429c90a05938812e373b4ed69230ff4479aa 100644
+--- a/conversions/54572-fuzzy-guard/test_fuzzy_guard.py
++++ b/conversions/54572-fuzzy-guard/test_fuzzy_guard.py
+@@ -388,6 +388,90 @@ def test_preflight_blocks_whitespace_drift_when_structurally_different_copy_exis
+     assert "differing indentation structure" in blocked["message"]
+ 
+ 
++@pytest.mark.parametrize("file_text,old,new", [
++    ("        x\n    y\n", "    x\ny", "    X\nY"),
++    ("\talpha\n\t\tbeta\n", "    alpha\n        beta", "    A\n        B"),
++    ("        alpha\n            beta\n", "    alpha\n        beta", "    A\nB"),
++])
++def test_fg02_literal_reanchor(tmp_path, file_text, old, new):
++    target = tmp_path / "indent.txt"
++    target.write_bytes(file_text.encode())
++    result = preflight_patch_call("patch", {"path": str(target), "old_string": old, "new_string": new})
++    assert result and result["action"] == "block"
++
++
++def test_fg03_replace_all_disjoint(tmp_path):
++    path = tmp_path / "items"
++    args = {"path": str(path), "old_string": "a\na", "new_string": "item", "replace_all": True}
++    path.write_bytes(b"  a\n  a\n  a\n")
++    result = preflight_patch_call("patch", args)
++    assert result and result["action"] == "block"
++    path.write_bytes(b"  a\n  a\n-\n  a\n  a\n")
++    assert preflight_patch_call("patch", args) is None
++
++
++def test_fg03_shared_empty_boundary_is_disjoint(tmp_path):
++    content = "\n  a \n\n  a \n"
++    old = "\n  a\n"
++    assert find_whitespace_only_matches(content, old) == [(0, 6), (6, 12)]
++    path = tmp_path / "items"
++    path.write_bytes(content.encode())
++    assert preflight_patch_call("patch", {"path": str(path), "old_string": old,
++                                         "new_string": "item", "replace_all": True}) is None
++
++
++@pytest.mark.parametrize("body", [
++    "*** Begin Patch\n*** Add File: new.txt\n+ok\n*** End Patch\n*** Update File: example.txt",
++    "*** Update File: ignored.txt\r\n***  Begin Patch\r\n*** Add File: new.txt\r\n+ok\r\n*** End Patch",
++])
++def test_fg04_v4a_ignores_updates_outside_patch(body):
++    assert preflight_patch_call("patch", {"patch": body}) is None
++
++
++@pytest.mark.parametrize("m", [128, 512])
++def test_fg03_repeated_anchor_scaling(m):
++    # Count line comparisons rather than clock ticks on the repeated-prefix miss.
++    comparisons = 0
++
++    class Token(str):
++        def __eq__(self, other):
++            nonlocal comparisons
++            comparisons += 1
++            return super().__eq__(other)
++
++        def __ne__(self, other):
++            return not self == other
++
++    lines = [Token("a") for _ in range(4000)]
++    pattern = [Token("a") for _ in range(m - 1)] + [Token("b")]
++    assert list(_CORE._matching_windows(lines, pattern)) == []
++    assert 0 < comparisons <= 4 * (len(lines) + m)
++
++
++@pytest.mark.parametrize("data,old,allowed", [
++    (b"\xef\xbb\xbfentry   \r\nend\r\n", "entry\nend", True),
++    (b"\xff\nentry\n", "absent", False),
++    (b"one\r\n  two\r\none\ntwo\n", "one\n  two", False),
++    (b"one\rtwo\n", "one\ntwo", False),
++    (b"alpha \nbeta\nnext\n", "alpha\nbeta\n", False),
++])
++def test_fg04_matching_view(tmp_path, data, old, allowed):
++    path = tmp_path / "sample"
++    path.write_bytes(data)
++    result = preflight_patch_call("patch", {"path": str(path), "old_string": old, "new_string": "new"})
++    assert (result is None) == allowed
++
++
++@pytest.mark.parametrize("mode,blocked", [(None, False), ("patch", True), ("replace", True)])
++def test_fg04_mixed_shape(tmp_path, mode, blocked):
++    path = tmp_path / "sample"
++    path.write_text("present")
++    args = {"path": str(path), "patch": "*** Update File: demo\n-old\n+new", "old_string": "absent",
++            "new_string": "new", "mode": mode}
++    result = preflight_patch_call("patch", args)
++    assert (result is not None and result["action"] == "block") == blocked
++
++
+ # --- preflight_patch_call contract tests ---
+ 
+ 
+@@ -429,7 +513,7 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
+     assert preflight_patch_call(
+         "patch",
+         {"patch": "*** Begin Patch\n*** Update File: a.py\n@@\n-a\n+b\n*** End Patch\n"},
+-    ) is None
++    )["action"] == "block"
+     # Missing file -> pass through so Hermes's patch tool emits its native file error.
+     assert preflight_patch_call(
+         "patch",
+@@ -440,13 +524,13 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
+         "patch",
+         {"path": str(tmp_path), "old_string": "a", "new_string": "b"},
+     ) is None
+-    # Invalid UTF-8 -> pass through.
++    # Undecodable bytes survive matching; an absent anchor is still blocked.
+     bad_utf8 = tmp_path / "binary.bin"
+     bad_utf8.write_bytes(b"\xff\xfe\x00\x80")
+     assert preflight_patch_call(
+         "patch",
+         {"path": str(bad_utf8), "old_string": "a", "new_string": "b"},
+-    ) is None
++    )["action"] == "block"
+ 
+ 
+ # --- Log-once pass-through verification ---
+@@ -455,7 +539,7 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
+ def test_passthrough_logs_once_per_reason(tmp_path, caplog):
+     """V4A, unknown shape, and unreadable file pass through and log exactly once each."""
+     _reset_passthrough_log_state()
+-    v4a = {"patch": "*** Begin Patch\n*** Update File: a.py\n@@\n-a\n+b\n*** End Patch\n"}
++    v4a = {"patch": "*** Begin Patch\n*** Add File: a.py\n+b\n*** End Patch\n"}
+     missing = {"path": str(tmp_path / "does_not_exist.py"), "old_string": "a", "new_string": "b"}
+ 
+     with caplog.at_level(logging.INFO, logger=_ADAPTER.logger.name):
+diff --git a/conversions/54572-fuzzy-guard/test_hermes_host.py b/conversions/54572-fuzzy-guard/test_hermes_host.py
+index fd267b5397296f7842cf9ce075862dbb8926dbfc..96dc8a778dcd1cb463186a955a3dcfdc898ce2fd 100644
+--- a/conversions/54572-fuzzy-guard/test_hermes_host.py
++++ b/conversions/54572-fuzzy-guard/test_hermes_host.py
+@@ -12,6 +12,8 @@ pinned checkout of `NousResearch/hermes-agent` (pointed to by
+ from __future__ import annotations
+ 
+ import os
++import re
++import shutil
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -61,7 +63,17 @@ def test_real_hermes_validate_plugin_dir(tmp_path, monkeypatch):
+     report = validate_plugin_dir(PLUGIN_DIR)
+     assert report.ok is True, f"validate_plugin_dir failed: {report.failures}"
+     assert report.failures == []
+-    assert report.warnings == [], f"unexpected validation warnings: {report.warnings}"
++    # The pinned host exposes its task resolver only as private APIs. Permit
++    # exactly those three symbols, not other private imports or scan warnings.
++    expected = {"terminal_backends.workspace_paths._resolve_path_for_task",
++                "terminal_backends.workspace_paths._terminal_env_type_for_task",
++                "terminal_backends.hosted_scope.hosted_scope"}
++    assert len(report.warnings) == 1
++    warning = report.warnings[0]
++    assert warning.startswith("private core imports (catalog rule 9:")
++    symbols = warning.split("): ", 1)[1].split(". Use ctx.", 1)[0].split("; ")
++    assert all(re.fullmatch(r"hermes_adapter\.py:\d+ [\w.]+", item) for item in symbols)
++    assert {item.split()[-1] for item in symbols} == expected
+ 
+     passed_checks = {name for name, ok, _detail in report.checks if ok}
+     for required in ("manifest", "loadable", "capability probe", "declared hooks", "security scan"):
+@@ -240,12 +252,12 @@ def test_real_hermes_pre_tool_call_directive_dispatch(tmp_path, monkeypatch):
+         )
+         assert (action, msg) == (None, None)
+ 
+-        # 6. V4A multi-file patch -> explicitly passed through
++        # 6. V4A update hunks would use unguarded fuzzy matching.
+         action, msg = plugins.get_pre_tool_call_directive(
+             "patch",
+             {"patch": "*** Begin Patch\n*** Update File: foo.py\n@@\n-a\n+b\n*** End Patch\n"},
+         )
+-        assert (action, msg) == (None, None)
++        assert action == "block" and "V4A" in msg
+ 
+         # 7. Non-patch tool -> untouched
+         action, msg = plugins.get_pre_tool_call_directive(
+@@ -268,6 +280,47 @@ def test_real_hermes_pre_tool_call_directive_dispatch(tmp_path, monkeypatch):
+         plugins._reset_plugin_managers_for_tests()
+ 
+ 
++def test_fg01_workspace_resolution(tmp_path, monkeypatch):
++    _require_hermes_root()
++    import importlib.util
++    spec = importlib.util.spec_from_file_location("_workspace_guard", PLUGIN_DIR / "__init__.py")
++    assert spec is not None and spec.loader is not None
++    plugin = importlib.util.module_from_spec(spec)
++    monkeypatch.setitem(sys.modules, spec.name, plugin)
++    spec.loader.exec_module(plugin)
++    on_pre_tool_call = plugin.on_pre_tool_call
++
++    monkeypatch.chdir(tmp_path)
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    (tmp_path / "sample").write_text("cwd copy")
++    (workspace / "sample").write_text("workspace copy")
++    monkeypatch.setenv("TERMINAL_CWD", str(workspace))
++    args = {"path": "sample", "old_string": "cwd copy", "new_string": "updated"}
++    blocked = on_pre_tool_call(tool_name="patch", args=args, task_id="fg-workspace")
++    assert blocked and blocked["action"] == "block"
++    args["old_string"] = "workspace copy"
++    assert on_pre_tool_call(tool_name="patch", args=args, task_id="fg-workspace") is None
++    monkeypatch.setenv("TERMINAL_ENV", "ssh")
++    blocked = on_pre_tool_call(tool_name="patch", args=args, task_id="fg-workspace")
++    assert blocked and blocked["action"] == "block"
++
++
++def _test_bash():
++    if os.name != "nt":
++        return shutil.which("bash") or pytest.fail("bash required for host transport")
++    git = shutil.which("git.exe")
++    roots = [Path(git).resolve().parent.parent] if git else []
++    roots.extend(Path(os.environ[key]) / "Git" for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
++                 if os.environ.get(key))
++    for root in roots:
++        for subdir in ("bin", "usr/bin"):
++            bash = root / subdir / "bash.exe"
++            if bash.is_file():
++                return str(bash)
++    pytest.fail("Git for Windows Bash required; cmd.exe and WSL are not compatible")
++
++
+ class _LocalSubprocessEnv:
+     """Minimal subprocess terminal backend for Hermes's real ShellFileOperations."""
+ 
+@@ -281,16 +334,41 @@ class _LocalSubprocessEnv:
+         timeout: Optional[int] = None,
+         stdin_data: Optional[str] = None,
+     ) -> dict[str, Any]:
++        bash = _test_bash()
++        env = os.environ.copy()
++        if os.name == "nt":
++            root = Path(bash).parent.parent
++            if root.name.lower() == "usr":
++                root = root.parent
++            env["PATH"] = str(root / "usr" / "bin") + os.pathsep + env.get("PATH", "")
+         proc = subprocess.run(
+-            command,
+-            shell=True,
++            [bash, "-c", command],
++            env=env,
+             cwd=cwd or self.cwd,
+-            input=stdin_data,
+-            text=True,
++            input=stdin_data.encode("utf-8") if stdin_data is not None else None,
+             capture_output=True,
+             timeout=timeout or 30,
+         )
+-        return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
++        try:
++            diagnostic = proc.stderr.decode("utf-8")
++        except UnicodeDecodeError:
++            diagnostic = proc.stderr.decode("cp936", "replace")
++        return {"output": proc.stdout.decode("utf-8", "replace") + diagnostic, "returncode": proc.returncode}
++
++
++def test_fg05_shell_transport(tmp_path):
++    work = tmp_path / "space \u8def\u5f84"
++    work.mkdir()
++    (work / "sample file").write_bytes(b"hello")
++    env = _LocalSubprocessEnv(str(work))
++    result = env.execute("test -n \"$BASH_VERSION\" && base64 < 'sample file'")
++    assert result["returncode"] == 0
++    assert result["output"].strip() == "aGVsbG8="
++
++
++def test_fg05_localized_stderr(tmp_path):
++    result = _LocalSubprocessEnv(str(tmp_path)).execute(r"printf '\264\355\316\363' >&2; exit 7")
++    assert result == {"returncode": 7, "output": "\u9519\u8bef"}
+ 
+ 
+ def test_real_hermes_end_to_end_patch_execution(tmp_path, monkeypatch):
+@@ -342,6 +420,16 @@ def test_real_hermes_end_to_end_patch_execution(tmp_path, monkeypatch):
+ 
+         ops = ShellFileOperations(_LocalSubprocessEnv(str(tmp_path)), cwd=str(tmp_path))
+ 
++        # Compare the actual file bytes after a non-exact edit, not universal-newline text.
++        byte_target = tmp_path / "formatted.txt"
++        byte_target.write_bytes(b"\xef\xbb\xbfentry   \r\nend\r\n")
++        status, _, result = _run_gated_patch(ops, {
++            "path": str(byte_target), "old_string": "entry\nend", "new_string": "edited\nend",
++        })
++        assert status == "applied" and result.success
++        assert byte_target.read_bytes() == b"\xef\xbb\xbfedited\r\nend\r\n"
++
++
+         # --- Case A1: #54572 wrong-region (audit_log vs validate) ---
+         wrong_region_file = tmp_path / "case_a1.py"
+         original_a1 = (
+diff --git a/kernel/cases.json b/kernel/cases.json
+index ef75ef1706a06f19aecd2c218e0acfcb27f35d57..6bf3b2b22f1dc0c4703803a6277e2092d8f2826a 100644
+--- a/kernel/cases.json
++++ b/kernel/cases.json
+@@ -1,4 +1,8 @@
+ {
++  "card-measurement": {
++    "finding": "P3-03",
++    "source": "bot/backlog_watch.py"
++  },
+   "comment-pages": {
+     "finding": "P2-08",
+     "source": "bot/operations.py"
+diff --git a/kernel/check_pins.py b/kernel/check_pins.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9d2aea6ad10a8e77b5269b8b82527fd9285ef0b
+--- /dev/null
++++ b/kernel/check_pins.py
+@@ -0,0 +1,48 @@
++"""Check tracked engine inventory, Git blobs and bytes visible to the runtime."""
++import hashlib
++import json
++from pathlib import Path
++import subprocess
++import unicodedata
++
++
++def unique(items):
++    result = dict(items)
++    if len(result) != len(items):
++        raise ValueError("duplicate JSON key in receipt")
++    return result
++
++
++def verify():
++    def git(*args):
++        return subprocess.check_output(["git", *args])
++
++    manifest = "kernel/engine-manifest.txt"
++    receipts = "kernel/receipts.json"
++    tree = git("ls-tree", "-rz", "--name-only", "HEAD").decode().split("\0")[:-1]
++    names = set()
++    for name in tree:
++        key = unicodedata.normalize("NFC", name.casefold())
++        if key in names:
++            raise ValueError(f"ambiguous checkout name: {name}")
++        names.add(key)
++    for name in (manifest, receipts):
++        if Path(name).read_bytes() != git("show", "HEAD:" + name):
++            raise ValueError(f"metadata differs from HEAD: {name}")
++    listed = [s.strip() for s in Path(manifest).read_text(encoding="utf-8").splitlines()
++              if s.strip() and not s.lstrip().startswith("#")]
++    if sorted(tree) != sorted(listed):
++        raise ValueError(f"manifest mismatch or duplicate: {sorted(set(tree) ^ set(listed))}")
++    data = json.loads(Path(receipts).read_bytes(), object_pairs_hook=unique)
++    pins = data["files"]
++    if data["algorithm"] != "sha256" or set(pins) != set(tree) - {manifest, receipts}:
++        raise ValueError("expected one SHA-256 per engine file")
++    for name, expected in pins.items():
++        blob = git("cat-file", "blob", "HEAD:" + name)
++        if hashlib.sha256(blob).hexdigest() != expected or Path(name).read_bytes() != blob:
++            raise ValueError(f"blob, pin or checkout mismatch: {name}")
++    print(f"Verified {len(pins)} blobs and checkout files, {len(tree)} tracked paths")
++
++
++if __name__ == "__main__":
++    verify()
+diff --git a/kernel/engine-manifest.txt b/kernel/engine-manifest.txt
+index 30e5b579d875059693aa9c898e92ef778caddfbc..bbf5306635711d47247e0e39583e7bf68f023860 100644
+--- a/kernel/engine-manifest.txt
++++ b/kernel/engine-manifest.txt
+@@ -1,40 +1,42 @@
++# Exact set of the workflow-free review snapshot.
++.gitattributes
++.github/workflows/backlog-watch.yml
++.github/workflows/pin-check.yml
++.github/workflows/site.yml
++.github/workflows/tests.yml
++.gitignore
++LICENSE
++README.md
++bot/README.md
+ bot/backlog_watch.py
+ bot/batch_prep.py
+ bot/conftest.py
+ bot/decisions.py
+ bot/gate_post.py
+ bot/operations.py
+-bot/README.md
+ bot/record_digest.py
+ bot/test_bot_gate.py
+ bot/test_kernel_merge_receipt.py
+ bot/test_kernel_probes.py
++conversions/54572-fuzzy-guard/__init__.py
+ conversions/54572-fuzzy-guard/fuzzy_guard_core.py
+ conversions/54572-fuzzy-guard/hermes_adapter.py
+-conversions/54572-fuzzy-guard/__init__.py
+ conversions/54572-fuzzy-guard/plugin.yaml
+ conversions/54572-fuzzy-guard/test_fuzzy_guard.py
+ conversions/54572-fuzzy-guard/test_hermes_host.py
+-# Engine manifest — the exact set of files tracked on main (razor slice 1).
+-# equal this list, and kernel/receipts.json must pin exactly this set minus
+-.github/workflows/backlog-watch.yml
+-.github/workflows/pin-check.yml
+-.github/workflows/site.yml
+-.github/workflows/tests.yml
+-.gitattributes
+-.gitignore
+-# itself and this file. Everything else (prose, snapshots, ledgers, site
+ kernel/cases.json
++kernel/check_pins.py
+ kernel/engine-manifest.txt
++kernel/exports.py
+ kernel/historical.sh
+ kernel/merge_receipt.py
+ kernel/probes.py
+ kernel/receipts.json
+ kernel/run.sh
+-LICENSE
+-# One path per line. pin-check.yml enforces EXACT set equality: the tree must
+-# output, bot runtime state) lives on ops-state / _site.
++kernel/test_exports.py
++proto/README.md
+ proto/bench_index.py
++proto/fams/__init__.py
+ proto/fams/authority.py
+ proto/fams/concurrency.py
+ proto/fams/derived.py
+@@ -42,11 +44,8 @@ proto/fams/flywheel.py
+ proto/fams/guard.py
+ proto/fams/host.py
+ proto/fams/index.py
+-proto/fams/__init__.py
+ proto/fams/retrieval.py
+-proto/README.md
+ proto/test_proto.py
+ pytest.ini
+-README.md
+ render_site.py
+ requirements.txt
+diff --git a/kernel/exports.py b/kernel/exports.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6147cd76b491f17b0d21dc1067542f0fd349ab8e
+--- /dev/null
++++ b/kernel/exports.py
+@@ -0,0 +1,286 @@
++"""Verify delivered ARK bytes. Run: python kernel/exports.py LEDGER.
++
++--build-edition reproduces the immutable historical edition in a fresh directory;
++normal verification never writes. The original observations stay at their paths.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++from importlib.metadata import version
++import json
++from pathlib import Path, PureWindowsPath
++import subprocess
++import tempfile
++
++SOURCE = 'b34eed2717e17fbf51e87968af1ac65c4b917c0e'
++EDITION = Path('archive/ark-3.1.0-edition-1')
++GRAPH, DECISIONS = '-ceg.json', '-decisions.json'
++CORE = ('protocol', 'claims', 'evidence_anchors', 'support_edges', 'claim_relations', 'uncertainties')
++
++
++def ark_api():
++    if version('academic-research-kernel') != '3.1.0':
++        raise ValueError('validation requires academic-research-kernel==3.1.0')
++    from academic_research_kernel import state_db
++    return state_db
++
++
++def sha(raw):
++    return hashlib.sha256(raw).hexdigest()
++
++
++def graph_errors(doc):
++    ark = ark_api()
++    errors = list(ark.validate_schema(doc, 'claim-evidence-graph.schema.json'))
++    if not errors:
++        facts = ark.validate_ceg_semantics(doc)
++        errors.extend(facts['semantic_errors'])
++        if facts['dangling_edges']:
++            errors.append('dangling evidence edges')
++    return errors
++
++
++def validate_bytes(graph, decisions):
++    doc, ledger = json.loads(graph), json.loads(decisions)
++    errors = graph_errors(doc) + list(ark_api().validate_decision_ledger_semantics(ledger))
++    if errors:
++        raise ValueError('; '.join(map(str, errors)))
++    return {'graph_sha256': sha(graph), 'decisions_sha256': sha(decisions),
++            'decision_count': len(ledger['decisions']), 'event_count': len(ledger['state_events'])}
++
++
++def validate_pair(graph, decisions):
++    return validate_bytes(graph.read_bytes(), decisions.read_bytes())
++
++
++def local_locator(loc):
++    return loc.startswith(('/', '<workspace>/', '~/', '\\')) or bool(PureWindowsPath(loc).drive)
++
++
++def check_public(doc):
++    if isinstance(doc, dict):
++        if isinstance(doc.get('locator'), str) and local_locator(doc['locator']):
++            raise ValueError('machine-local locator in public export')
++        for value in doc.values():
++            check_public(value)
++    elif isinstance(doc, list):
++        for value in doc:
++            check_public(value)
++
++
++def bundle_name(prefix, bindings):
++    return prefix + '-' + sha((bindings['graph_sha256'] + bindings['decisions_sha256']).encode())
++
++
++def publish_pair(run, directory, prefix):
++    """Rename a fully validated directory once. Never replace an earlier edition."""
++    directory.mkdir(parents=True, exist_ok=True)
++    # Keep staging outside the receipts tree copied by the ledger sync.
++    with tempfile.TemporaryDirectory(dir=directory.parent, prefix='.ark-') as tmp:
++        bundle = Path(tmp) / 'bundle'
++        bundle.mkdir()
++        graph, decisions = (bundle / (prefix + suffix) for suffix in (GRAPH, DECISIONS))
++        run('--action', 'export-ceg', '--output', str(graph))
++        run('--action', 'export-decisions', '--output', str(decisions))
++        # DB checks bind references to registered artifacts; the independent
++        # byte checks below catch failures introduced during export/transport.
++        for action, suffix in (('validate-ceg', '-validation.json'),
++                               ('validate-decisions', '-decisions-validation.json')):
++            report = bundle / (prefix + suffix)
++            raw_report = run('--action', action)
++            report.write_text(raw_report, encoding='utf-8')
++            if json.loads(raw_report).get('valid') is not True:
++                raise ValueError(f'{action}: authoritative database failed validation')
++        bindings = validate_pair(graph, decisions)
++        for p in (graph, decisions):
++            check_public(json.loads(p.read_bytes()))
++        name = bundle_name(prefix, bindings)
++        target = directory / name
++        try:
++            if not target.exists():
++                bundle.rename(target)
++                return dict(bindings, directory=name)
++        except OSError:
++            if not target.is_dir():  # A concurrent publisher may have won the rename.
++                raise
++        if (target.is_symlink() or not target.is_dir() or
++                {p.name for p in target.iterdir()} != {p.name for p in bundle.iterdir()} or
++                any(not (target / p.name).is_file() or (target / p.name).is_symlink() or
++                    (target / p.name).read_bytes() != p.read_bytes() for p in bundle.iterdir())):
++            raise ValueError(f'existing bundle differs from validated export: {target}')
++        return dict(bindings, directory=name)
++
++
++def pairs(names):
++    graphs = {s[:-len(GRAPH)] for s in names if s.endswith(GRAPH)}
++    decisions = {s[:-len(DECISIONS)] for s in names if s.endswith(DECISIONS)}
++    if not graphs or graphs != decisions:
++        raise ValueError(f'empty export set or unpaired exports: {sorted(graphs ^ decisions)}')
++    return sorted(graphs)
++
++
++def corrected(raw):
++    """Only repair observed anchor paths; prove the known redaction explains the digest."""
++    ark = ark_api()
++    doc = json.loads(raw)
++    errors = graph_errors(doc)
++    if errors:
++        if (len(errors) != 1 or not errors[0].startswith('graph_digest mismatch') or
++                graph_errors(json.loads(raw.replace(b'<workspace>/', b'/root/workspace/')))):
++            raise ValueError(f'unexplained source failure: {errors}')
++    changes = []
++    for anchor in doc['evidence_anchors']:
++        loc = anchor.get('locator', '')
++        if not local_locator(loc):
++            continue
++        roots = ('<workspace>/repos/the-elephant/', '/home/runner/work/the-elephant/the-elephant/')
++        prefix = next((p for p in roots if loc.startswith(p)), None)
++        if prefix:
++            new = loc.removeprefix(prefix)
++        elif loc == '/tmp/bw-card-out/latest.json':
++            # Hash of the old locator string, NOT a hash of missing file contents.
++            new = 'urn:elephant:locator-sha256:' + sha(loc.encode())
++        else:
++            raise ValueError(f'unrecognized historical locator {loc!r}')
++        changes.append({'anchor': anchor['id'], 'old_sha256': sha(loc.encode()), 'new': new})
++        anchor['locator'] = new
++    if changes:
++        doc['graph_digest'] = ark.sha256_hex(ark.canonical_json({k: doc[k] for k in CORE}))
++        doc['graph_id'] = 'ceg-' + doc['graph_digest'][:16]
++    check_public(doc)
++    result = (json.dumps(doc, indent=2, ensure_ascii=False) + '\n').encode() if changes else raw
++    return result, errors, changes
++
++
++def git(root, *args):
++    return subprocess.check_output(['git', '-C', str(root), *args])
++
++
++def source_tree(root, commit):
++    tree = {}
++    for entry in git(root, 'ls-tree', '-rz', commit).split(b'\0'):
++        if entry:
++            meta, path = entry.split(b'\t', 1)
++            tree[path.decode()] = meta.split()[-1].decode()
++    return tree
++
++
++def audit_originals(root, commit):
++    tree = source_tree(root, commit)
++    count = failures = 0
++    for key in pairs(tree):
++        raw, ledger = (git(root, 'cat-file', 'blob', tree[key + s]) for s in (GRAPH, DECISIONS))
++        errors = graph_errors(json.loads(raw)) + list(ark_api().validate_decision_ledger_semantics(json.loads(ledger)))
++        if errors:
++            print(key, *errors, sep=': ')
++        failures += bool(errors)
++        count += 1
++    print(f'{commit}: {count} original pairs, {failures} failed')
++    return int(bool(failures))
++
++
++def source_edition(root, dest, build):
++    tree = source_tree(root, SOURCE)
++    records = []
++    entries = pairs(tree)
++    for key in entries:
++        g, d = key + GRAPH, key + DECISIONS
++        raw, ledger = (git(root, 'cat-file', 'blob', tree[p]) for p in (g, d))
++        if any((root / p).read_bytes() != data for p, data in ((g, raw), (d, ledger))):
++            raise ValueError(f'historical observation changed: {key}')
++        fixed, errors, changes = corrected(raw)
++        for change in changes:
++            locator = change['new']
++            if not locator.startswith('urn:') and locator not in tree:
++                raise ValueError(f'unresolved historical locator: {locator}')
++        check_public(json.loads(ledger))
++        bindings = validate_bytes(fixed, ledger)
++        for name, data in ((g, fixed), (d, ledger)):
++            path = dest / name
++            if build:
++                path.parent.mkdir(parents=True, exist_ok=True)
++                path.write_bytes(data)
++            if path.read_bytes() != data:
++                raise ValueError(f'edition does not reproduce: {name}')
++        records.append(dict(prefix=key, source_graph_blob=tree[g], source_decisions_blob=tree[d],
++                            source_graph_sha256=sha(raw), source_decisions_sha256=sha(ledger),
++                            source_graph_errors=errors, anchor_changes=changes, **bindings))
++    manifest = {'source_commit': SOURCE, 'ark_version': '3.1.0', 'pairs': records}
++    path = dest / 'supersessions.json'
++    if build:
++        path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
++    if json.loads(path.read_bytes()) != manifest or pairs(file_names(dest)) != entries:
++        raise ValueError('edition inventory mismatch')
++    return entries, sum(bool(row['source_graph_errors']) for row in records)
++
++
++def file_names(root):
++    return [p.relative_to(root).as_posix() for suffix in (GRAPH, DECISIONS) for p in root.rglob('*' + suffix)]
++
++
++def check_cards(receipts, bundles):
++    prefixes = {directory.rsplit('-', 1)[0] for directory in bundles}
++    for path in receipts.glob('*-card.json'):
++        card = json.loads(path.read_bytes())
++        kernel = card.get('kernel', {})
++        prefix = path.name.removesuffix('-card.json')
++        if prefix in ('latest', 'latest-batch'):
++            prefix = 'digest-' + card.get('digest_sha256', '')[:12]
++        if (prefix not in prefixes and
++                not any(key in kernel for key in ('directory', 'graph_sha256', 'decisions_sha256'))):
++            continue  # Historical flat cards predate bundle bindings.
++        directory = kernel.get('directory')
++        expected = bundles.get(directory)
++        if (expected is None or directory != bundle_name(prefix, expected) or
++                any(kernel.get(k) != v for k, v in expected.items())):
++            raise ValueError(f'{path}: card binding does not match delivered bundle')
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('directory', type=Path)
++    mode = parser.add_mutually_exclusive_group()
++    mode.add_argument('--build-edition', action='store_true')
++    mode.add_argument('--audit-originals', metavar='COMMIT', help='audit original Git blobs; nonzero if any fail')
++    args = parser.parse_args()
++    root = args.directory.resolve(strict=True)
++    if args.audit_originals:
++        return audit_originals(root, args.audit_originals)
++    edition = root / EDITION
++    if args.build_edition:
++        if edition.exists():
++            raise ValueError('refusing to replace existing edition')
++        edition.parent.mkdir(parents=True, exist_ok=True)
++        with tempfile.TemporaryDirectory(dir=edition.parent) as tmp:
++            stage = Path(tmp) / 'edition'
++            source_edition(root, stage, True)
++            stage.rename(edition)
++    names = file_names(root)
++    expected = set()
++    if edition.exists() or (root / '.git').exists():
++        originals, bad = source_edition(root, edition, False)
++        expected = set(originals)
++        print(f'originals: {len(originals)} pairs, {bad} graph digest mismatches; all decision ledgers valid')
++    active = [k for k in pairs(names) if k not in expected]
++    receipts = root / 'bot/receipts'
++    bundles = {}
++    for k in active:
++        try:
++            g, d = root / (k + GRAPH), root / (k + DECISIONS)
++            bindings = validate_pair(g, d)
++            bundle = g.parent
++            if bundle.parent == receipts:
++                if bundle.name != bundle_name(Path(k).name, bindings):
++                    raise ValueError('bundle directory does not match delivered bytes')
++                bundles[bundle.name] = bindings
++            for p in (g, d):
++                check_public(json.loads(p.read_bytes()))
++        except ValueError as exc:
++            raise ValueError(f'{k}: {exc}') from exc
++    check_cards(receipts, bundles)
++    print(f'validated final bytes for {len(active)} CEG/decision pairs')
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/kernel/probes.py b/kernel/probes.py
+index 4b3a8a30e3ba18ff1014cbb509555b97204b0651..835c14c2e6e3f4825bd8a215cb5dcd05c77964e9 100644
+--- a/kernel/probes.py
++++ b/kernel/probes.py
+@@ -50,6 +50,19 @@ def reported_evidence(normal):
+     return assessment["has_repro"] if normal else not assessment["has_repro"] and not assessment["plugin_ready"]
+ 
+ 
++def card_measurement(normal):
++    import backlog_watch as watch
++    with tempfile.TemporaryDirectory() as tmp:
++        watch.ROOT = Path(tmp)
++        path = watch.ROOT / "bot/receipts/latest-card.json"
++        path.parent.mkdir(parents=True)
++        card = {"mechanisms": {"fired": 0 if normal else None, "required": 40}}
++        path.write_text(json.dumps(card), encoding="utf-8")
++        text = watch.render_markdown({"changes": [], "item_count": 0, "generated_at": "fixture"})
++        line = next(s for s in text.splitlines() if "40/8 composition" in s)
++        return "0/40 fired" in line if normal else "not measured" in line and "/40" not in line
++
++
+ def required_instruments(normal):
+     import backlog_watch
+     with tempfile.TemporaryDirectory() as target:
+@@ -74,7 +87,7 @@ if __name__ == "__main__":
+     repo, case, mode = sys.argv[1:]
+     sys.path.insert(0, str(Path(repo).resolve() / "proto"))
+     sys.path.insert(0, str(Path(repo).resolve() / "bot"))
+-    probe = {"detached-write": detached_write, "stack-line": stack_line, "comment-pages": comment_pages,
++    probe = {"card-measurement": card_measurement, "detached-write": detached_write, "stack-line": stack_line, "comment-pages": comment_pages,
+              "reported-evidence": reported_evidence, "required-instruments": required_instruments}[case]
+     passed = probe(mode == "allow")
+     print(json.dumps({"case": case, "mode": mode, "passed": passed}, sort_keys=True))
+diff --git a/kernel/receipts.json b/kernel/receipts.json
+index 48a037c8d495d5f2b1beda903aca229ce227cdc8..b2ee28fab98a75ca1003480d31ad832dc7a2232b 100644
+--- a/kernel/receipts.json
++++ b/kernel/receipts.json
+@@ -1,6 +1,6 @@
+ {
+   "algorithm": "sha256",
+-  "generated_at": "2026-12-12T01:55:12Z",
++  "generated_at": "2026-12-12T03:51:26Z",
+   "files": {
+     ".gitattributes": "05cddfe39ae5ee060c6a61a17365d4ac164baf172d7b98da4dc01de316161f12",
+     ".github/workflows/backlog-watch.yml": "90d9bd52a6a64fc484858d912de2c42d68a40283e6bd09a8e8c1b3fc251ec2fe",
+@@ -10,28 +10,31 @@
+     ".gitignore": "1f315584d99257ccd4dd41c6194cef1a52e7e72cbbe50341a27fd99f02812345",
+     "LICENSE": "5ad725ef75c1c555a9679e08054ead2162bcf94316a95792f9a06df8a89f1a23",
+     "README.md": "7a3e36f523b16ac323dcc05a58d6e3180239649ef23c33198ff2b1e8d7e39749",
+-    "bot/README.md": "3395695a08826c4599f56af5fd59880c622b0d2dd96cd5e654fd76a88e72fbbb",
+-    "bot/backlog_watch.py": "b71d13fa0c99e750c3ef009e4f4e14d02631ec8626f85f19f930c21c67fd6987",
++    "bot/README.md": "f6fbd9f543dbae4c0dbb82e93991ff32ac11cc81d1335434aa9af87b29c41759",
++    "bot/backlog_watch.py": "b8ed2e1d84b8a9fc342b367ef883e2fe77cd9bb832b5a273c95b72e00b19c99f",
+     "bot/batch_prep.py": "8d633f7862e7c3763e46060ba3179462eca9c7a643a2c91e4c43a1a7a2d03f0a",
+     "bot/conftest.py": "6b849e3796ffdb3b1c24af1cdf2c05f303d84956f570ed3133efab9931f94c76",
+     "bot/decisions.py": "0246d70b1866ce32e018bcc41be6abaecfd62821ca2bec9d7e96c2fde8ce4b63",
+-    "bot/gate_post.py": "eb1b5eeb63f3c8ec8c430b19591c9376c0a4bbde17f575f8887a0375285f5bef",
+-    "bot/operations.py": "469c39eb7ccab9c0d91dac99ec4a4c60736f18bd706a78fb89beedfe1bc48f96",
+-    "bot/record_digest.py": "551c76daaa5d071a02c1b5939a6a245dd5a89b673ab5e823794c8983c60c13a4",
+-    "bot/test_bot_gate.py": "e368a8cd2a727e326d939c43d924f28765ed2ad646bcfc03a2c72c2aa163951a",
++    "bot/gate_post.py": "e08cf412f3625845ddd6d3ce2749021459acfade9a28e795faa3c96d1931c203",
++    "bot/operations.py": "d114bc4f02c1457eba52c1e482672a406005359087c97cf8588d7ebf21e5b490",
++    "bot/record_digest.py": "5a497de3be3e6f8049ad00aec1a421f3889d770dccb96aca3b012018d776447c",
++    "bot/test_bot_gate.py": "cab95fbf978115c814d70e7679d1879b7f78746769cf38b08dbdde0f17c34714",
+     "bot/test_kernel_merge_receipt.py": "1435b0e75adabbbe5a4a28e2a98208e19d2fe0c7d5aa278d77ad34563363e906",
+     "bot/test_kernel_probes.py": "38ebbcbaa859f79416bf1b6bf1a2d73dd36f208514e2f140ae09605b5d297a9e",
+-    "conversions/54572-fuzzy-guard/__init__.py": "d82f9062592a47f73b34ad89981d2b313d4730adfa3304dbd9ae7e97f07ab2b7",
+-    "conversions/54572-fuzzy-guard/fuzzy_guard_core.py": "4820dbcf87ea1923105987c5b91202fe89df8c2d29208d9c99d79b04ec5f2fe0",
+-    "conversions/54572-fuzzy-guard/hermes_adapter.py": "da57bfe5df8692d6b525991fab49774ae5b0410c4fa33db5d79adc966910faa3",
++    "conversions/54572-fuzzy-guard/__init__.py": "26ae0d872556667d9f7d6b9be09a69d8af50d865cb5d62402be4a0d8714bbec8",
++    "conversions/54572-fuzzy-guard/fuzzy_guard_core.py": "a45f4b86a3513e60974cfd0cb6349d5d8ad462aaf68ea7de48b2b150aac12334",
++    "conversions/54572-fuzzy-guard/hermes_adapter.py": "361a1f4dce85ed1d27bc830666661b7f8de2ff6c1be5155b3c6f3ea89375a74b",
+     "conversions/54572-fuzzy-guard/plugin.yaml": "b363d66d52e375550e0e26572ffe57f6fe395b2f0b00c072ea294ad94f33853d",
+-    "conversions/54572-fuzzy-guard/test_fuzzy_guard.py": "b4093ab2740a34db72ef611bb3df79016e7da480ebb90fce734f9b433ff5d97a",
+-    "conversions/54572-fuzzy-guard/test_hermes_host.py": "4b2a42417feaf42975ba5621a0b6eec002327722fba37af0a25701f6c5565f7b",
+-    "kernel/cases.json": "93b8ea4178eed57b6ada48f0892db7b17e0e56274a0841c6c00be2b9e83d9e5d",
++    "conversions/54572-fuzzy-guard/test_fuzzy_guard.py": "0c21af7156962c275e66be816b0896dce956a38dbe3eba1278cd614ee1e97c47",
++    "conversions/54572-fuzzy-guard/test_hermes_host.py": "006ca7a36a57a886f6e3dffbe58de2ad62529e92464b83527bfd70db089eedc9",
++    "kernel/cases.json": "f4e014ae57e640255b7b6f9add1a2a12f7ab6fea827ac639dfb546e10a2c7570",
++    "kernel/check_pins.py": "42499fb728183ec18fdc4e28308666fd275a1c74ae9f43a9015f49bcec955c1b",
++    "kernel/exports.py": "2d5b037ece337bea58c74a506bd2c456ca8788ba453d701b87a9e4a504d7e793",
+     "kernel/historical.sh": "137393a4e6f842975d492c6d8eb9649c5e39c94be252b3d4d330a60e9e230759",
+     "kernel/merge_receipt.py": "a10ea515ca01223b8900e0684b211f394899b28ad065dcea503bb98eaaa5b651",
+-    "kernel/probes.py": "0b209339765861044097cf778d706a7a46bf256c4862033476988bc799eed863",
++    "kernel/probes.py": "4ad5e4b9d67d93672acc8f004cb2e1aa43206d09fde5d6720fe2e745d70d15ea",
+     "kernel/run.sh": "4cb4fa4fc1c2a55be16a36b4ce6c653fafae2edb0cb405d193eb186c3787e2fb",
++    "kernel/test_exports.py": "2af40059cf59dd22b9ccc3711d2f222d4ddd4d20d1252b5df0b8f50ca68155d2",
+     "proto/README.md": "8a7c5fc1ee3136620a00c88e7f174d19228f8086cc5edbeb0a064f25cdc9dd86",
+     "proto/bench_index.py": "38115371e6fb61ee1cbbd39784884125cb812bc0640422ac2e235bfa879146ee",
+     "proto/fams/__init__.py": "a4da91fb1e218467757d66eb1ccd31a28dd391d8ded7845b423a5f77e4b6fe23",
+@@ -46,6 +49,6 @@
+     "proto/test_proto.py": "ab3e103eb323ec48e929f19008faceb403bdcc0656e27043316a175990ac2a42",
+     "pytest.ini": "8b9943ec4a214c9e5d7f343f151ae11f7fb4f587c5734a78ba6d898d186b7d4c",
+     "render_site.py": "7192ddc11f23d261875250f681c4d6985d523e3ee25a92ac25c619f370f1b8ad",
+-    "requirements.txt": "df6d6ecd481bc79f8f93c780706200fe39f6a21b74d871bc006a0258d5d74ab3"
++    "requirements.txt": "60e0b03c11675e43b53b01b3492b639c640617819f42684b0089421e4c0ecf40"
+   }
+ }
+diff --git a/kernel/test_exports.py b/kernel/test_exports.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ff3ad7040ffd06663fa4567fcdcc03b9f252012
+--- /dev/null
++++ b/kernel/test_exports.py
+@@ -0,0 +1,160 @@
++import json
++from pathlib import Path
++
++import pytest
++
++
++def test_second_export_failure_never_publishes_half_pair(tmp_path):
++    from kernel.exports import publish_pair
++
++    def fail(*args):
++        if 'export-decisions' in args:
++            raise RuntimeError('second export failed')
++        Path(args[-1]).write_text('{}')
++
++    with pytest.raises(RuntimeError, match='second export failed'):
++        publish_pair(fail, tmp_path, 'sample')
++    assert list(tmp_path.iterdir()) == []
++
++
++@pytest.fixture
++def observed(tmp_path, monkeypatch):
++    import hashlib
++    import sys
++    from bot import record_digest
++
++    # Run real ARK in a clean checkout-shaped directory, not on a live ledger.
++    root = tmp_path / 'repo with spaces'
++    (root / "bot").mkdir(parents=True)
++    source = root / 'digest.json'
++    source.write_bytes(b'{"changes": [], "item_count": 0}\n')
++    out = root / 'bot/receipts'
++    monkeypatch.setattr(record_digest, 'ROOT', root)
++    monkeypatch.setattr(sys, 'argv', ['record_digest.py', str(source), str(out)])
++    assert record_digest.main() == 0
++    card = json.loads((out / 'latest-card.json').read_bytes())['kernel']
++    bundle = out / card['directory']
++    graph, = bundle.glob('*-ceg.json')
++    ledger, = bundle.glob('*-decisions.json')
++    assert hashlib.sha256(graph.read_bytes()).hexdigest() == card['graph_sha256']
++    assert hashlib.sha256(ledger.read_bytes()).hexdigest() == card['decisions_sha256']
++    assert {a['locator'] for a in json.loads(graph.read_bytes())['evidence_anchors']} == {'digest.json'}
++    return graph, ledger
++
++
++def test_real_exports_detect_post_digest_edits(observed):
++    from kernel.exports import validate_pair
++
++    graph, ledger = observed
++    original = graph.read_bytes()
++    graph.write_bytes(original.replace(b'digest.json', b'other.json'))
++    with pytest.raises(ValueError, match='graph_digest mismatch'):
++        validate_pair(graph, ledger)
++    graph.write_bytes(original)
++    data = json.loads(ledger.read_bytes())
++    data['ledger_digest'] = '0' * 64
++    ledger.write_text(json.dumps(data))
++    with pytest.raises(ValueError, match='ledger_digest mismatch'):
++        validate_pair(graph, ledger)
++
++
++def test_active_bundle_verifies_delivered_bytes_and_cards(observed, monkeypatch):
++    import sys
++    from kernel.exports import main
++
++    graph, ledger = observed
++    receipts = graph.parent.parent
++    monkeypatch.setattr(sys, 'argv', ['exports.py', str(receipts.parent.parent)])
++    main()
++
++    original = ledger.read_bytes()
++    ledger.write_bytes(original + b'\n')  # Still semantically valid, but not the published bytes.
++    with pytest.raises(ValueError, match='bundle directory'):
++        main()
++    ledger.write_bytes(original)
++
++    card_path = receipts / 'latest-card.json'
++    card = json.loads(card_path.read_bytes())
++    card['kernel']['graph_sha256'] = '0' * 64
++    card_path.write_text(json.dumps(card))
++    with pytest.raises(ValueError, match='card binding'):
++        main()
++    for key in ('directory', 'graph_sha256', 'decisions_sha256'):
++        del card['kernel'][key]
++    card_path.write_text(json.dumps(card))
++    with pytest.raises(ValueError, match='card binding'):
++        main()
++
++
++def test_pair_inventory_does_not_match_by_basename():
++    from kernel.exports import pairs
++
++    with pytest.raises(ValueError, match='unpaired'):
++        pairs(['a/x-ceg.json', 'b/x-decisions.json'])
++
++
++def test_retry_requires_both_original_validation_reports(observed):
++    from kernel.exports import GRAPH, publish_pair
++
++    graph, ledger = observed
++    bundle = graph.parent
++    prefix = graph.name.removesuffix(GRAPH)
++    reports = {action: bundle / (prefix + suffix) for action, suffix in (
++        ('validate-ceg', '-validation.json'), ('validate-decisions', '-decisions-validation.json'))}
++    originals = {action: path.read_text() for action, path in reports.items()}
++
++    def replay(_, action, *args):
++        if action in originals:
++            return originals[action]
++        source = {'export-ceg': graph, 'export-decisions': ledger}[action]
++        Path(args[-1]).write_bytes(source.read_bytes())
++
++    assert publish_pair(replay, bundle.parent, prefix)['directory'] == bundle.name
++    for action, report in reports.items():
++        report.unlink()
++        with pytest.raises(ValueError, match='existing bundle'):
++            publish_pair(replay, bundle.parent, prefix)
++        assert not report.exists()
++        report.write_text('{"valid": false}')
++        with pytest.raises(ValueError, match='existing bundle'):
++            publish_pair(replay, bundle.parent, prefix)
++        assert report.read_text() == '{"valid": false}'
++        report.write_text(originals[action])
++
++
++def test_unexplained_digest_error_cannot_be_reissued(observed):
++    from kernel.exports import corrected
++
++    graph, _ = observed
++    with pytest.raises(ValueError, match='unexplained source failure'):
++        corrected(graph.read_bytes().replace(b'digest.json', b'other.json'))
++
++
++def test_publisher_records_both_repositories_and_rejects_legacy_collision(tmp_path, monkeypatch):
++    import hashlib
++    import sqlite3
++    from kernel.exports import validate_pair
++    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'bot'))
++    import gate_post
++
++    (tmp_path / 'bot').mkdir()
++    monkeypatch.setattr(gate_post, 'ROOT', tmp_path)
++    sha = hashlib.sha256(b'same').hexdigest()
++    for repo in ['a/one', 'b/two']:
++        gate_post.kernel_record(tmp_path / 'draft', sha, f'https://github.com/{repo}/issues/7', {}, {})
++    bundles = list((tmp_path / 'bot/receipts').iterdir())
++    assert len(bundles) == 2
++    for directory in bundles:
++        graph, = directory.glob('*-ceg.json')
++        ledger, = directory.glob('*-decisions.json')
++        validate_pair(graph, ledger)
++    with sqlite3.connect(tmp_path / 'bot/ledger.db') as conn:
++        assert conn.execute('SELECT COUNT(*) FROM artifacts').fetchone() == (2,)
++    legacy_root = tmp_path / 'legacy'
++    (legacy_root / 'bot').mkdir(parents=True)
++    monkeypatch.setattr(gate_post, 'ROOT', legacy_root)
++    with sqlite3.connect(legacy_root / 'bot/ledger.db') as conn:
++        conn.execute('CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY)')
++        conn.execute('INSERT INTO artifacts VALUES (?)', (f'comment-{sha[:12]}-i7',))
++    with pytest.raises(RuntimeError, match='legacy'):
++        gate_post.kernel_record(tmp_path / 'draft', sha, 'https://github.com/a/one/issues/7', {}, {})
+diff --git a/requirements.txt b/requirements.txt
+index 8c8bff706d66263d39041d972d96750bde9a7961..7ff4e04a23b04e1e49535ef9ec83a33bfb78dd80 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,5 +1,6 @@
+ # Test/CI seat contract (the full suite: proto, conversions/54572-fuzzy-guard, bot).
+ # render_site.py imports markdown and bleach lazily and fails closed; without them its tests fail.
++academic-research-kernel==3.1.0; python_version == "3.12"
+ pytest>=8
+ pyyaml>=6
+ ruamel.yaml>=0.18

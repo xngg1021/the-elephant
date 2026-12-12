@@ -1,0 +1,430 @@
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7090a8acdd2c9fa92023bc257e2fc8b3a01c43d
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,4 @@
++* text=auto eol=lf
++.gitattributes text eol=lf
++*.png binary
++*.commit binary
+diff --git a/kernel/engine-manifest.txt b/kernel/engine-manifest.txt
+index 872f7e5eb6e26b4a0354718c570cf99f843dd67a..9595d284bd6cf05bf918dc0bd69a0578a982a550 100644
+--- a/kernel/engine-manifest.txt
++++ b/kernel/engine-manifest.txt
+@@ -17,6 +17,7 @@ conversions/54572-fuzzy-guard/test_hermes_host.py
+ .github/workflows/pin-check.yml
+ .github/workflows/site.yml
+ .github/workflows/tests.yml
++.gitattributes
+ .gitignore
+ # itself and this file. Everything else (prose, snapshots, ledgers, site
+ kernel/engine-manifest.txt
+diff --git a/kernel/receipts.json b/kernel/receipts.json
+index dcdf6b07929d3a97118c70d86ce9c27c38ec06e2..9e9b22120c2a854bd2b45875a968769f5d1025ee 100644
+--- a/kernel/receipts.json
++++ b/kernel/receipts.json
+@@ -2,6 +2,7 @@
+   "algorithm": "sha256",
+   "generated_at": "2026-12-11T01:07:31Z",
+   "files": {
++    ".gitattributes": "05cddfe39ae5ee060c6a61a17365d4ac164baf172d7b98da4dc01de316161f12",
+     ".github/workflows/backlog-watch.yml": "bda9be771bc40e6f03b5bcbb1038254cf58285de17df3ccb90f4e5e499b11f73",
+     ".github/workflows/pin-check.yml": "edde405dbe471cb79d8c0768d3697c82bcdf01ed6640cac42b542a83c30a7ca4",
+     ".github/workflows/site.yml": "b20a22d755a93807a4e7d320e5679b4e3db59b094f7edfb5a1d9f2b8666d8ee5",
+@@ -27,14 +28,14 @@
+     "proto/bench_index.py": "38115371e6fb61ee1cbbd39784884125cb812bc0640422ac2e235bfa879146ee",
+     "proto/fams/__init__.py": "a4da91fb1e218467757d66eb1ccd31a28dd391d8ded7845b423a5f77e4b6fe23",
+     "proto/fams/authority.py": "d9969e5c74c907d86b096dbc1f09dcf030eaeb06c8a62cb63bbcc1b92db38e5a",
+-    "proto/fams/concurrency.py": "5ac942226096ad3689d253bd772995f41acb933940920abd6cd82df5ba835cda",
++    "proto/fams/concurrency.py": "2571321019954c08f35555749ff888537240c7f8a50728fa0c1021f996f65adf",
+     "proto/fams/derived.py": "426dd79bc9cab50f866d85a5e575f29df4aa5710b63daa41e2c61cae999b9620",
+     "proto/fams/guard.py": "c6c501be60452b3a82c9f672bccca55c93ebb9dfe64583d40abe421fa5da1f10",
+     "proto/fams/host.py": "88f1e594a6e3ec49f91e4ccd62d4549eae98dbef7021a4d2703f80d937bd53ac",
+-    "proto/fams/index.py": "246878d84b52ac262051c9b0738fc0d9618d4f8b4d746401abbd994b54df3e83",
+-    "proto/fams/retrieval.py": "fb4c984f7a688af03705883fbb9f1a9601c9986b57eac7297b925a46dc309a05",
+-    "proto/test_proto.py": "3c70d206f320767a6a4f9b1a97a8a3098d0e953fd03f412de42f02a52c26e1dd",
+-    "pytest.ini": "ca4b82760538130959a0fbe25c21fc5d28cd46fb7a63b1209def6d19e2b40a62",
++    "proto/fams/index.py": "f9472e8631df86db0b5c0d33aca0394b02912de5c8e91144514e3a46e890f402",
++    "proto/fams/retrieval.py": "7e998cbc1331ccc328df16426370437e598072e827167e5e90e7741c5904534e",
++    "proto/test_proto.py": "c56c88d774bb9d884fbd0787fbc0ce8444f7388c235ce174cea0534322fd3d12",
++    "pytest.ini": "8b9943ec4a214c9e5d7f343f151ae11f7fb4f587c5734a78ba6d898d186b7d4c",
+     "render_site.py": "7192ddc11f23d261875250f681c4d6985d523e3ee25a92ac25c619f370f1b8ad",
+     "requirements.txt": "df6d6ecd481bc79f8f93c780706200fe39f6a21b74d871bc006a0258d5d74ab3"
+   }
+diff --git a/proto/fams/concurrency.py b/proto/fams/concurrency.py
+index b8c6228ef96085d9be65273228bf1d54cd2c259c..4ebf0d73c6db33a740abb2aa0880566c0828250c 100644
+--- a/proto/fams/concurrency.py
++++ b/proto/fams/concurrency.py
+@@ -37,35 +37,29 @@ class VersionedStore:
+         self._lock = threading.Lock()
+ 
+     def read(self):
+-        """Return ``(generation, data)`` for the current state.
+-
+-        The data is a copy: mutating the returned value must not change the
+-        store behind the caller's back (that would bypass generation checks).
+-        """
++        """Return ``(generation, data)`` for the current state."""
+         with self._lock:
+             return (self._generation, copy.deepcopy(self._data))
+ 
+     def write(self, expected_generation, mutator):
+-        """Apply ``mutator(data) -> new_data`` only if generation still matches.
+-
+-        A generation mismatch means someone else committed between this
+-        reader's read and its write: a lost update, refused. The generation
+-        check and the mutation are one atomic section — two concurrent writers
+-        with the same expected generation cannot both commit.
+-        """
++        """Apply ``mutator(data) -> new_data`` only if generation still matches."""
++        if isinstance(expected_generation, bool) or not isinstance(expected_generation, int):
++            raise TypeError("expected_generation must be an int")
+         with self._lock:
+             if expected_generation != self._generation:
+                 raise StaleGeneration(
+                     f"expected generation {expected_generation}, store is at {self._generation}"
+                 )
+-            self._data = mutator(copy.deepcopy(self._data))
++            stored = copy.deepcopy(mutator(copy.deepcopy(self._data)))
++            snapshot = copy.deepcopy(stored)
++            self._data = stored
+             self._generation += 1
+-            return (self._generation, copy.deepcopy(self._data))
++            return (self._generation, snapshot)
+ 
+ 
+ class ToolRegistry:
+     def __init__(self, tools=None):
+-        self._tools = copy.deepcopy(dict(tools or {}))
++        self._tools = {} if tools is None else copy.deepcopy(dict(tools))
+         self._generation = 0
+         self._lock = threading.Lock()
+ 
+@@ -75,34 +69,41 @@ class ToolRegistry:
+             return (self._generation, copy.deepcopy(self._tools))
+ 
+     def apply(self, expected_generation, mutator):
+-        """Apply ``mutator(tools) -> new_tools`` only if the toolset is unchanged.
+-
+-        If the registry changed since the snapshot (a tool added/removed), the
+-        tool the model planned to call may no longer exist -- a phantom tool.
+-        The check and mutation are one atomic section.
+-        """
++        """Apply ``mutator(tools) -> new_tools`` only if the toolset is unchanged."""
++        if isinstance(expected_generation, bool) or not isinstance(expected_generation, int):
++            raise TypeError("expected_generation must be an int")
+         with self._lock:
+             if expected_generation != self._generation:
+                 raise PhantomTool(
+                     f"toolset changed mid-turn (expected generation {expected_generation}, "
+                     f"now {self._generation}); referenced tools may be phantom"
+                 )
+-            self._tools = mutator(copy.deepcopy(self._tools))
++            stored = copy.deepcopy(mutator(copy.deepcopy(self._tools)))
++            snapshot = copy.deepcopy(stored)
++            self._tools = stored
+             self._generation += 1
+-            return (self._generation, copy.deepcopy(self._tools))
++            return (self._generation, snapshot)
+ 
+     def register(self, name, tool):
+         """Out-of-band change (simulates the toolset shifting mid-turn)."""
+         with self._lock:
+-            self._tools[name] = copy.deepcopy(tool)
++            candidate = dict(self._tools)
++            candidate[name] = copy.deepcopy(tool)
++            stored = copy.deepcopy(candidate)
++            snapshot = copy.deepcopy(stored)
++            self._tools = stored
+             self._generation += 1
+-            return (self._generation, copy.deepcopy(self._tools))
++            return (self._generation, snapshot)
+ 
+     def unregister(self, name):
+         with self._lock:
+-            self._tools.pop(name, None)
++            candidate = dict(self._tools)
++            candidate.pop(name, None)
++            stored = copy.deepcopy(candidate)
++            snapshot = copy.deepcopy(stored)
++            self._tools = stored
+             self._generation += 1
+-            return (self._generation, copy.deepcopy(self._tools))
++            return (self._generation, snapshot)
+ 
+     def tools(self):
+         with self._lock:
+@@ -111,21 +112,28 @@ class ToolRegistry:
+ 
+ class AppendLog:
+     def __init__(self, start=0):
++        if isinstance(start, bool) or not isinstance(start, int):
++            raise TypeError("start must be an int")
+         self._entries = []
+         self._next = start
+         self._lock = threading.Lock()
+ 
+     def append(self, sequence, record):
+         """Append ``record`` at ``sequence``; refuse gaps, duplicates, reordering."""
++        if isinstance(sequence, bool) or not isinstance(sequence, int):
++            raise TypeError("sequence must be an int")
+         with self._lock:
+             if sequence != self._next:
+                 raise Reorder(f"expected sequence {self._next}, got {sequence}")
+-            self._entries.append((sequence, record))
++            stored = copy.deepcopy(record)
++            self._entries.append((sequence, stored))
+             self._next += 1
+             return sequence
+ 
+     def entries(self):
+-        return list(self._entries)
++        with self._lock:
++            return [(seq, copy.deepcopy(record)) for seq, record in self._entries]
+ 
+     def records(self):
+-        return [record for _, record in self._entries]
++        with self._lock:
++            return [copy.deepcopy(record) for _, record in self._entries]
+diff --git a/proto/fams/index.py b/proto/fams/index.py
+index d08b9eef8424bcf60994ff725f94439f14d385be..4dd641168458d4566980db56e62b1e559c2932e8 100644
+--- a/proto/fams/index.py
++++ b/proto/fams/index.py
+@@ -9,26 +9,15 @@ _FTS_TOKEN = re.compile(r"[^\W_]\w*|\d+", re.UNICODE)
+ 
+ 
+ def fts5_phrase_query(signature: str) -> str:
+-    """Plain-text signature -> FTS5 MATCH query of double-quoted phrase literals.
+-
+-    A raw signature passed to MATCH is parsed as FTS5 query syntax: ':' becomes
+-    a column filter, '.' a syntax error, '-' / quotes become operators. Each
+-    token is quoted as a phrase literal (embedded quotes doubled), so the
+-    search matches what the text says. Returns '' when nothing is matchable.
+-    """
++    """Plain-text signature -> FTS5 MATCH query of double-quoted phrase literals."""
++    if not isinstance(signature, str):
++        raise TypeError("signature must be a str")
+     tokens = _FTS_TOKEN.findall(signature)
+     return " AND ".join('"' + t.replace('"', '""') + '"' for t in tokens)
+ 
+ 
+ class FailureIndex:
+-    """FTS5 failure index over ONE shared in-memory connection.
+-
+-    A single :memory: connection with ``check_same_thread=False``, guarded by
+-    an RLock so every add/search/lookup on the shared connection is
+-    serialized. Rows written by one worker are visible to every other worker
+-    (the previous per-thread connections gave each thread its own empty
+-    database, so a cross-thread lookup returned nothing).
+-    """
++    """FTS5 failure index over ONE shared in-memory connection."""
+ 
+     def __init__(self):
+         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+@@ -40,24 +29,42 @@ class FailureIndex:
+         return self._conn
+ 
+     def add(self, signature: str, fix: str, owner: str, ref: str) -> None:
++        for field_name, value in (("signature", signature), ("fix", fix), ("owner", owner), ("ref", ref)):
++            if not isinstance(value, str):
++                raise TypeError(f"{field_name} must be a str")
+         with self._lock:
+-            self.db.execute("INSERT INTO failures(signature, fix, owner, ref) VALUES (?,?,?,?)", (signature, fix, owner, ref))
+-            self.db.commit()
++            try:
++                self.db.execute(
++                    "INSERT INTO failures(signature, fix, owner, ref) VALUES (?,?,?,?)",
++                    (signature, fix, owner, ref),
++                )
++                self.db.commit()
++            except BaseException:
++                if self.db.in_transaction:
++                    self.db.rollback()
++                raise
+ 
+     def search(self, query: str, budget: int = 3) -> list[dict]:
++        if not isinstance(query, str):
++            raise TypeError("query must be a str")
++        if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
++            return []
+         q = fts5_phrase_query(query)
+         if not q:
+             return []
+         with self._lock:
+             rows = self.db.execute(
+-                "SELECT signature, fix, owner, ref FROM failures WHERE failures MATCH ? LIMIT ?",
++                "SELECT signature, fix, owner, ref FROM failures WHERE failures MATCH ? ORDER BY rowid LIMIT ?",
+                 (q, budget),
+             ).fetchall()
+         return [{"signature": r[0], "fix": r[1], "owner": r[2], "ref": r[3]} for r in rows]
+ 
+     def lookup(self, signature: str) -> list[dict]:
++        if not isinstance(signature, str):
++            raise TypeError("signature must be a str")
+         with self._lock:
+             rows = self.db.execute(
+-                "SELECT signature, fix, owner, ref FROM failures WHERE signature = ?", (signature,)
++                "SELECT signature, fix, owner, ref FROM failures WHERE signature = ? ORDER BY rowid",
++                (signature,),
+             ).fetchall()
+         return [{"signature": r[0], "fix": r[1], "owner": r[2], "ref": r[3]} for r in rows]
+diff --git a/proto/fams/retrieval.py b/proto/fams/retrieval.py
+index 3b5ede9104aea6e8375d4f1a869217e8692cf061..9991439676ada4b40a8314ea60be179f81c0b1a1 100644
+--- a/proto/fams/retrieval.py
++++ b/proto/fams/retrieval.py
+@@ -10,6 +10,10 @@ def sha12(text: str) -> str:
+ 
+ 
+ def read_budget(path: Path, cursor: int = 0, budget: int = 2000) -> dict:
++    if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
++        raise ValueError("cursor must be a non-negative integer")
++    if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
++        raise ValueError("budget must be a non-negative integer")
+     text = Path(path).read_text(encoding="utf-8")
+     chunk = text[cursor:cursor + budget]
+     return {
+diff --git a/proto/test_proto.py b/proto/test_proto.py
+index 7bdc3636827767ca995e85cbcbe5604a2cf65a56..e53748f98ea71fbdef6bbe3b289b11b2f2300966 100644
+--- a/proto/test_proto.py
++++ b/proto/test_proto.py
+@@ -28,7 +28,7 @@ def test_core_imports_only_stdlib():
+     import ast
+     allowed = {"__future__", "json", "pathlib", "sqlite3", "hashlib", "dataclasses", "typing", "os", "re", "threading", "copy"}
+     for path in Path(__file__).parent.glob("fams/*.py"):
+-        tree = ast.parse(path.read_text())
++        tree = ast.parse(path.read_text(encoding="utf-8"))
+         for node in ast.walk(tree):
+             if isinstance(node, ast.Import):
+                 for alias in node.names:
+@@ -140,7 +140,7 @@ def test_doc_write_fails_closed_without_scanner(tmp_path):
+     with pytest.raises(ScannerMissing):
+         write_doc(host, tmp_path / "doc.md", "unscanned")
+     write_doc(host, tmp_path / "doc.md", "explicitly unscanned", allow_unscanned=True)
+-    assert (tmp_path / "doc.md").read_text() == "explicitly unscanned"
++    assert (tmp_path / "doc.md").read_text(encoding="utf-8") == "explicitly unscanned"
+ 
+ 
+ # --- derived-artifact revocation -------------------------------------------
+@@ -507,3 +507,113 @@ def test_tool_registry_constructor_does_not_alias_input():
+     tools["patch"]["meta"]["strategy"] = "MUTATED"
+     _, snap = reg.snapshot()
+     assert snap["patch"]["meta"]["strategy"] == "block_anchor"
++
++
++def test_versioned_store_and_tool_registry_copy_errors_and_type_guards():
++    class FragileCopy:
++        def __init__(self, remaining=1):
++            self.remaining = remaining
++
++        def __deepcopy__(self, memo):
++            if not self.remaining:
++                raise ValueError("copy failed")
++            return FragileCopy(self.remaining - 1)
++
++    store = VersionedStore({"ok": [1]})
++    with pytest.raises(TypeError):
++        store.write(False, lambda d: d)
++    with pytest.raises(ValueError, match="copy failed"):
++        store.write(0, lambda d: {"bad": FragileCopy()})
++    assert store.read() == (0, {"ok": [1]})
++
++    registry = ToolRegistry({"old": ["old"]})
++    with pytest.raises(TypeError):
++        registry.apply(False, lambda t: t)
++    with pytest.raises(ValueError, match="copy failed"):
++        registry.register("fragile", FragileCopy())
++    assert registry.snapshot() == (0, {"old": ["old"]})
++
++    registry2 = ToolRegistry({"fragile": FragileCopy(), "old": ["old"]})
++    with pytest.raises(ValueError, match="copy failed"):
++        registry2.unregister("old")
++    assert registry2.unregister("fragile") == (1, {"old": ["old"]})
++
++
++def test_append_log_detaches_records_and_rejects_non_int_sequences():
++    with pytest.raises(TypeError):
++        AppendLog(start=False)
++    for alias in ("input", "entries", "records"):
++        log = AppendLog()
++        with pytest.raises(TypeError):
++            log.append(False, {"x": 1})
++        original = {"values": ["original"]}
++        log.append(0, original)
++        target = {
++            "input": original,
++            "entries": log.entries()[0][1],
++            "records": log.records()[0],
++        }[alias]
++        target["values"].append("mutated")
++        assert log.records() == [{"values": ["original"]}]
++
++
++def test_read_budget_boundary_guards_before_io(tmp_path):
++    missing = tmp_path / "missing.txt"
++    for bad_kwargs in (
++        {"cursor": -1, "budget": 4},
++        {"cursor": 0, "budget": -1},
++        {"cursor": True, "budget": 2},
++        {"cursor": 0, "budget": False},
++        {"cursor": 1.5, "budget": 2},
++    ):
++        with pytest.raises(ValueError):
++            read_budget(missing, **bad_kwargs)
++
++    sample = tmp_path / "sample.txt"
++    sample.write_text("a汉bc", encoding="utf-8")
++    assert read_budget(sample, cursor=0, budget=0)["text"] == ""
++    assert read_budget(sample, cursor=1, budget=0)["next_cursor"] == 1
++    assert read_budget(sample, cursor=4, budget=0)["next_cursor"] is None
++    end_slice = read_budget(sample, cursor=1, budget=3)
++    assert end_slice["text"] == "汉bc" and end_slice["next_cursor"] is None
++
++
++def test_failure_index_validation_rollback_and_budget_guards():
++    import sqlite3
++
++    idx = FailureIndex()
++    for bad_args in (
++        (None, "fix", "owner", "ref"),
++        ("sig", None, "owner", "ref"),
++        ("sig", "fix", 123, "ref"),
++        ("sig", "fix", "owner", []),
++    ):
++        with pytest.raises(TypeError):
++            idx.add(*bad_args)  # type: ignore[arg-type]
++
++    with pytest.raises(TypeError):
++        idx.search(None)  # type: ignore[arg-type]
++    with pytest.raises(TypeError):
++        idx.lookup(None)  # type: ignore[arg-type]
++
++    with pytest.raises(UnicodeEncodeError):
++        idx.add("bad\ud800surrogate", "fix", "tester", "deny")
++    assert not idx.db.in_transaction
++
++    idx.db.set_authorizer(
++        lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_INSERT else sqlite3.SQLITE_OK
++    )
++    try:
++        with pytest.raises(sqlite3.DatabaseError):
++            idx.add("Traceback task.py:42 in load", "fix", "tester", "denied-insert")
++    finally:
++        idx.db.set_authorizer(None)
++    assert not idx.db.in_transaction
++
++    idx.add("Traceback task.py:42 in load", "check location", "tester", "first")
++    idx.add("Traceback task.py:42 in load", "second note", "tester", "second")
++    assert idx.search("Traceback task.py:42 in load", budget=0) == []
++    assert idx.search("Traceback task.py:42 in load", budget=-1) == []
++    assert idx.search("Traceback task.py:42 in load", budget=True) == []  # type: ignore[arg-type]
++    assert [r["ref"] for r in idx.search("Traceback task.py:42 in load", budget=2)] == ["first", "second"]
++    assert [r["ref"] for r in idx.lookup("Traceback task.py:42 in load")] == ["first", "second"]
+diff --git a/pytest.ini b/pytest.ini
+index 7b001b97a186b994f5f5d8b0cf93dbf00fc53b0c..d8d7d97cf59a98f847cebfcba1d32808f8aab41b 100644
+--- a/pytest.ini
++++ b/pytest.ini
+@@ -1,2 +1,3 @@
+ [pytest]
+ addopts = --import-mode=importlib
++pythonpath = .
