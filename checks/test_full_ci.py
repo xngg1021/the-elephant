@@ -33,6 +33,8 @@ def test_reports_reject_missing_skipped_or_duplicate_cases(tmp_path):
         (root/'usr/bin'/f).touch()
     for exe in (tmp_path/'shim/git.exe', None, root/'mingw64/bin/git.exe'):
         assert suite.git_bash(exe, {'ProgramFiles':str(root.parent)}) == (root,root/'usr/bin/bash.exe')
+    assert suite.git_bash(root/'ucrt64/bin/git.exe', {}) == (root, root/'usr/bin/bash.exe')
+    assert suite.git_bash(None, {'PROGRAMFILES':str(root.parent)}) == (root, root/'usr/bin/bash.exe')
     with pytest.raises(RuntimeError):
         suite.git_bash(None, {})
     case = ET.fromstring('<testcase classname="bot.test_sample" name="test_a"/>')
