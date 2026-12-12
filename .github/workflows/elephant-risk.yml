@@ -1,10 +1,16 @@
-name: Elephant risk checks
+name: Elephant candidate checks
 on:
   push:
-    branches: [ci/elephant-risk]
+    branches: [ci/elephant-slices]
 permissions:
   contents: read
 env:
+  PINS: c36ebe15abfb7ef237e63723303b9682100387f8
+  REPLAY: f754cf069297db7da92382994ec5269bdcf56a5d
+  NATIVE: 7e4c9a9af37c2a7f3b2f60957b53cc609f00ac51
+  EXPECTED_TREE: 78f86e6928f72f6c2a490642edb7082b7b1fc5f2
+  PREVIEW19: 70b3f40ef36b4980085a75c80a16f8e68ce3a5db
+  PREVIEW20: 227682dd6fd29521942e3b1952efaff2901d06a1
   OPS: df63daf2dfde77d190908081e4067e997b0052b8
   BASE: 1ea30bfb7baaa93eb759e6866c1107f3a4c550bd
   LEDGER: 127b0834122582f4247384ba65c2ddde7bed2aeb
@@ -56,6 +62,9 @@ jobs:
           set -euo pipefail
           python risk/test_contract.py
           python risk/contract.py
+          git fetch --no-tags https://github.com/c0wb0yp0tat0/the-elephant.git refs/pull/19/merge:refs/previews/19 refs/pull/20/merge:refs/previews/20
+          test "$(git rev-parse refs/previews/19)" = "$PREVIEW19"
+          test "$(git rev-parse refs/previews/20)" = "$PREVIEW20"
       - name: Bind source trees and pinned test helpers
         run: |
           set -euo pipefail
@@ -67,6 +76,7 @@ jobs:
           git -c core.autocrlf=false worktree add -q --detach ledger "$LEDGER"
           git -c core.autocrlf=true worktree add -q --detach converted "$LEDGER"
           python -X utf8=0 -c 'import sys; sys.path.insert(0,"native"); import campaign as c; print("PLATFORM", c.identity(), "case-sensitive",c.probe_fs()); c.require(c.checkout(c.Path("ledger")) == c.checkout(c.Path("converted")), "EOL drift")'
+          python risk/siblings.py
           python -m venv seat
           python -c "import pathlib,os; print(pathlib.Path('seat', 'Scripts' if os.name == 'nt' else 'bin').resolve())" >> "$GITHUB_PATH"
       - name: Replay watcher and guard in their merge order without network
@@ -115,6 +125,8 @@ jobs:
       - name: Exercise the resulting plugin on each native interpreter
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: python native/suite.py joint
+      - name: Check each candidate and the integrated checkout
+        run: python risk/verify_slices.py
       - name: Check historical generation on reference and CRLF hosts
         if: matrix.risk == 'integration' || matrix.risk == 'git-bash'
         run: python native/edition.py
