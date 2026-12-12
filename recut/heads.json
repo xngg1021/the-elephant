@@ -1,10 +1,10 @@
 {
-  "foundation": "0f489255b338fcd9982c10e963355764627f8897",
-  "ark": "ace5ec138a83af92e8406f03120b0a11c5257f82",
-  "watch": "9acb130922f19cb20f069f081ad2757f456218b1",
-  "native": "1536c6a56752811f5e30866f3403c005d0f3ca03",
-  "guard": "5b002de09fc18dadb2804f9f107ee0242d9d98bd",
-  "publish": "77c7a3c70275d523dd106ab1d65963cf6857bcc2",
-  "edition": "97bb96c9dc7d67f600bbc60b5f70e7fd6905cbe7",
-  "replay": "8c59c650f31fc3dce57d3f815639fffeeee5768c"
+  "foundation": "bf75a4db87c429531a8fb273fe4f6c366ff1fec7",
+  "ark": "fab9435b66af859ff8e8ea1b0991c1dd6aba443f",
+  "watch": "fb3a0838c98c36ad97c9346f642208bf606a9d6e",
+  "native": "9deb20d9dd142fe22c02cdc201553519acbd6ccb",
+  "guard": "caa2c97cc7d74b4e7af5c7d3a602ef0910aef4b6",
+  "publish": "cdea6301f80ebf314f69476a07129b99c57a5183",
+  "edition": "902dbce285824e189d9bd39d2643456c147b42e4",
+  "replay": "c0ed96384c8964108d3291b7aeec9849a74e8bd6"
 }
