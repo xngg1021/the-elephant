@@ -1,0 +1,116 @@
+name: Native ledger and engine checks
+on:
+  push:
+    branches: [ci/native-ledger-review]
+    paths: ['native/**', '.github/workflows/native-checks.yml']
+permissions:
+  contents: read
+env:
+  OPS: df63daf2dfde77d190908081e4067e997b0052b8
+  BASE: 1ea30bfb7baaa93eb759e6866c1107f3a4c550bd
+  LEDGER: 127b0834122582f4247384ba65c2ddde7bed2aeb
+  ENGINE: a9f4647748d29d3163ed27d172cfb719bf4239da
+  JOINT: a089bbf1403b9f9e5226abe183768526bee7f73a
+  AUDIT: 930e531eaa9cc585bffcffd8b24048b07e89ba26
+  DISPATCH: 55a208921180c93ddbd1209438709911db704971
+  HOST: a97930ecec60363a236a436391b7092df86aee40
+  CHAIN: 54225890294f35b7a5c9e13372a192929689a9de
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+jobs:
+  test:
+    if: github.repository == 'xngg1021/the-elephant'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-15]
+        py: ['3.11', '3.12', '3.14']
+        include:
+          - {os: ubuntu-24.04, py: '3.13'}
+    name: native / ${{ matrix.os }} / ${{ matrix.py }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      LABEL: ${{ matrix.os }}
+      PY_VERSION: ${{ matrix.py }}
+      HERMES_HOME: ${{ github.workspace }}/sandbox
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.py }}
+          architecture: ${{ contains(matrix.os, 'arm') && 'arm64' || matrix.os == 'macos-15' && 'arm64' || 'x64' }}
+      - name: Verify inputs and create an isolated environment
+        run: |
+          set -euo pipefail
+          git worktree add -q --detach engine "$ENGINE"
+          git worktree add -q --detach joint "$JOINT"
+          git -c core.autocrlf=false worktree add -q --detach ledger "$LEDGER"
+          git -c core.autocrlf=true worktree add -q --detach converted "$LEDGER"
+          git show "$AUDIT:kernel/check_pins.py" > check_pins.py
+          git show "$DISPATCH:check_task_dispatch.py" > dispatch.py
+          python native/test_contract.py
+          python -m venv seat
+          python -c "import pathlib,os; print(pathlib.Path('seat', 'Scripts' if os.name == 'nt' else 'bin').resolve())" >> "$GITHUB_PATH"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: kvnloo/hermes-memory-chain
+          ref: ${{ env.CHAIN }}
+          path: chain
+          persist-credentials: false
+      - name: Install ledger test wheels
+        id: minimal
+        run: |
+          set -euo pipefail
+          test "$(git -C chain rev-parse HEAD)" = "$CHAIN"
+          python -c 'import sys; assert sys.prefix != sys.base_prefix'
+          python -m pip install --only-binary=:all: -c native/requirements.txt pytest pyyaml || { printf 'BLOCKED ledger wheels\n'; exit 2; }
+      - name: Ledger alone
+        run: python native/suite.py ledger
+      - if: ${{ !cancelled() && steps.minimal.outcome == 'success' }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        id: host
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HOST }}
+          path: host
+          persist-credentials: false
+      - name: Install native ARK and engine wheels
+        id: deps
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test "$(git -C host rev-parse HEAD)" = "$HOST"
+          python -m pip install --only-binary=:all: -r native/requirements.txt -r engine/requirements.txt || { printf 'BLOCKED engine wheels\n'; exit 2; }
+          python -m pip check
+          python -c 'import academic_research_kernel, statsmodels, scipy, numpy; print("NATIVE_DEPS", statsmodels.__version__, scipy.__version__, numpy.__version__)'
+      - name: Engine alone
+        if: &ready ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python native/suite.py engine
+      - name: Stacked guard
+        if: *ready
+        run: python native/suite.py joint
+      - name: Verify both checkouts and historical editions
+        if: *ready
+        run: python native/edition.py
+      - name: Real dispatch and probes
+        if: *ready
+        working-directory: joint
+        env:
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+          CANDIDATE: ${{ env.JOINT }}
+        run: |
+          set -euo pipefail
+          for probe in card-measurement fuzzy-overlap; do
+            for mode in regression allow; do python -I kernel/probes.py . "$probe" "$mode"; done
+          done
+          python -m pip install --only-binary=:all: --target ../extra -r ../native/dispatch.txt
+          PYTHONPATH="$(python -c 'from pathlib import Path; print(Path("../extra").resolve())')" python ../dispatch.py
