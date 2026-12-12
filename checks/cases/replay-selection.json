@@ -1,0 +1,7 @@
+{
+  "finding": "P1-04",
+  "source": "kernel/merge_receipt.py",
+  "also": [
+    ".github/workflows/replay.yml"
+  ]
+}
