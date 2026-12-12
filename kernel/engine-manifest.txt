@@ -19,6 +19,7 @@ conversions/54572-fuzzy-guard/test_hermes_host.py
 # equal this list, and kernel/receipts.json must pin exactly this set minus
 .github/workflows/backlog-watch.yml
 .github/workflows/pin-check.yml
+.github/workflows/replay.yml
 .github/workflows/site.yml
 .github/workflows/tests.yml
 .gitattributes
