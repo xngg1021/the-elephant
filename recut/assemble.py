@@ -8,8 +8,8 @@ import tempfile
 from replay import G as git, merge
 
 
-def transplant(tip, head):
-    patch = sp.check_output(['git','diff','--binary',head+'^',head])
+def transplant(tip, head, parent):
+    patch = sp.check_output(['git','diff','--binary',parent,head])
     with tempfile.TemporaryDirectory() as d:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(d)/'index'))
         sp.run(['git','read-tree',tip],env=env,check=True)
@@ -20,9 +20,11 @@ def transplant(tip, head):
 
 def assemble(heads, base, expected):
     touched = set()
+    parents = {}
     for name, head in heads.items():
         parent = base if name=='foundation' else heads['ark' if name in ('publish','edition') else 'foundation']
-        assert git('show','-s','--format=%P',head)==parent, name
+        assert git('merge-base',head,parent)==parent and head != parent, name
+        parents[name] = parent
         git('diff','--check',parent,head)
         assert git('rev-parse',head+':LICENSE')==git('rev-parse',base+':LICENSE')
         paths = set(git('diff','--no-renames','--name-only',parent,head).splitlines())
@@ -39,7 +41,7 @@ def assemble(heads, base, expected):
     for order in (list(heads),reverse):
         rebased = base
         for key in order:
-            rebased = transplant(rebased,heads[key])
+            rebased = transplant(rebased,heads[key],parents[key])
         assert git('rev-parse',rebased+'^{tree}')==expected
         print('TRANSPLANT',expected,*order)
     return tip
