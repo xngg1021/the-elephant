@@ -39,6 +39,12 @@ def _workflow(script, *, cwd, env=None, stubs=None, **kwargs):
     env = {**os.environ, **(env or {})}
     if stubs is not None:
         env["PATH"] = os.pathsep.join((str(stubs), env["PATH"]))
+        # Git Bash can prepend its own curl.exe before user-supplied PATH.
+        # Bind fixtures at the shell boundary so this never contacts a live endpoint.
+        env["FIXTURE_BIN"] = Path(os.path.relpath(stubs, cwd)).as_posix()
+        for name in ("curl", "gh", "pip", "python3"):
+            if (stubs / name).is_file():
+                script = f'{name}() {{ "$BASH" "$FIXTURE_BIN/{name}" "$@"; }}\n' + script
     with tempfile.TemporaryDirectory() as temp:
         step = Path(temp) / "step.sh"
         step.write_bytes(script.encode("utf-8"))
@@ -3194,6 +3200,7 @@ def _site_gate(tmp_path, event, key, live, curl_rc=0):
     env = {"FAKE_LIVE": live, "CURL_RC": str(curl_rc), "GITHUB_OUTPUT": gh_out.name, "RUNNER_TEMP": ".", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
            "GITHUB_REPOSITORY": "alice/the-elephant", "GITHUB_REPOSITORY_OWNER": "alice"}
     _workflow(run, cwd=tmp_path, stubs=bin_dir, env=env, check=True, capture_output=True)
+    assert (tmp_path / "urls").is_file()
     return gh_out.read_text(encoding="utf-8").strip()
 
 
@@ -3442,6 +3449,7 @@ def test_freshness_is_checked_after_live_tip_probe(tmp_path):
            "GITHUB_REPOSITORY_OWNER": "alice", "BUILT_OPS": ops, "BUILT_SHA": main, "DEFAULT": "main"}
     gate_script = steps[gate]["run"].replace("${{ github.event_name }}", "push").replace("${{ needs.build.outputs.key }}", "site-key")
     _workflow(gate_script, cwd=tmp_path, stubs=tmp_path, env=env, check=True, capture_output=True)
+    assert tip.read_text() == newer
     _workflow(steps[fresh]["run"], cwd=tmp_path, stubs=tmp_path, env=env, check=True, capture_output=True)
     assert output.read_text().splitlines() == ["deploy=true", "fresh=false"]
 
