@@ -4,27 +4,11 @@ Zero host imports. Contains two distinct pieces:
 
 1. **Live Option 1 structure-preserving whitespace-only matcher
    (``find_whitespace_only_matches``):**
-   Pure O(N) line-level scan used by ``hermes_adapter.preflight_patch_call``
-   after the fast O(N) exact-match check finds ``count == 0``. Matches only
-   contiguous line windows where every line has byte-identical text after
-   stripping leading/trailing ASCII spaces/tabs (no NFKC, no inner-whitespace
-   folding, no fuzzy character tolerance) AND relative indentation structure
-   across all non-empty lines is strictly preserved (with single-line matches
-   requiring exact leading whitespace, allowing only trailing-whitespace/CRLF
-   drift).
-
-   Option 1 policy implemented by this plugin:
-   - ``pre_tool_call`` re-reads the target file on disk for replace-mode
-     ``patch`` calls (``path`` + ``old_string``).
-   - Allows unique exact matches (``count == 1``, or ``count >= 1`` when
-     ``replace_all`` is true) and unique structure-preserving whitespace-only
-     matches (or ``>= 1`` with zero structurally-mismatched stripped collisions
-     when ``replace_all`` is true).
-   - Blocks all other replace-mode ``patch`` calls with Hermes's real veto
-     directive ``{"action": "block", "message": ...}``.
-   - V4A ``patch`` calls (``patch`` key), unknown/incomplete shapes, and
-     unreadable/missing/non-UTF-8 files pass through untouched and log once per
-     reason.
+   After the exact-match fast path, search whole-line tokens with KMP. Reject
+   intersecting candidates and count broad host whitespace collisions without
+   authorizing non-ASCII drift. Within disjoint candidates, check indentation
+   order and the literal prefix transfer used by the host. Single-line edits
+   require identical leading whitespace.
 
 2. **Advisory / PR #54575 reference similarity floor (``normalized_similarity``,
    ``guard_matches``):**
@@ -68,15 +52,42 @@ SIMILARITY_STRATEGIES = frozenset({"block_anchor", "context_aware"})
 FUZZY_CONTENT_FLOOR = 0.90
 
 
-def _split_lines_lf(text: str) -> list[str]:
-    """Split on LF, removing a single final LF without splitting on Unicode separators."""
-    if text.endswith("\n"):
-        text = text[:-1]
-    return text.split("\n")
-
-
 def _strip_cr(line: str) -> str:
     return line[:-1] if line.endswith("\r") else line
+
+
+def _matching_windows(lines, pattern):
+    """KMP over line tokens; yield overlapping starts in ascending order."""
+    failure = [0] * len(pattern)
+    j = 0
+    for i in range(1, len(pattern)):
+        while j and pattern[i] != pattern[j]:
+            j = failure[j - 1]
+        j += pattern[i] == pattern[j]
+        failure[i] = j
+    j = 0
+    for i, token in enumerate(lines):
+        while j and token != pattern[j]:
+            j = failure[j - 1]
+        j += token == pattern[j]
+        if j == len(pattern):
+            yield i + 1 - j
+            j = failure[j - 1]
+
+
+def _prefix(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _safe_reanchor(old: list[str], actual: list[str], shift_kinds: set[str] | None) -> bool:
+    base, target = old[0], actual[0]
+    if base == target:  # Hermes returns the replacement untouched.
+        return True
+    # Never let Hermes clamp a shallower line, mix tabs/spaces or change
+    # relative offsets while transplanting the first line's literal prefix.
+    return (shift_kinds is not None and len(shift_kinds.union("".join(actual))) <= 1
+            and all(p.startswith(base) and q == target + p[len(base):]
+                    for p, q in zip(old, actual)))
 
 
 def _indent_cols(line: str) -> int:
@@ -92,7 +103,7 @@ def _indent_ranks(indents: list[int]) -> tuple[int, ...]:
 
 
 def _find_whitespace_only_matches_checked(
-    content: str, old_string: str
+    content: str, old_string: str, new_string: str = ""
 ) -> tuple[list[tuple[int, int]], int]:
     """O(N) scan for structure-preserving whitespace-only line-window matches.
 
@@ -109,15 +120,19 @@ def _find_whitespace_only_matches_checked(
     if not old_string or not old_string.strip(" \t\r\n"):
         return ([], 0)
 
-    old_lines = [_strip_cr(ln) for ln in _split_lines_lf(old_string)]
+    old_lines = [_strip_cr(ln) for ln in old_string.split("\n")]
     m = len(old_lines)
     old_stripped = [ln.strip(" \t") for ln in old_lines]
-    non_empty = [k for k, s in enumerate(old_stripped) if s]
+    # Hermes skips Unicode-only blank lines when selecting its indentation base.
+    non_empty = [k for k, s in enumerate(old_stripped) if s.strip()]
     if not non_empty:
         return ([], 0)
 
-    anchor_k = non_empty[0]
-    anchor_text = old_stripped[anchor_k]
+    old_prefixes = [_prefix(old_lines[k]) for k in non_empty]
+    replacement = [_prefix(line) for line in new_string.split("\n") if line.strip()]
+    # Validate the replacement once, not once per match in a replace-all.
+    shift_kinds = (set("".join(old_prefixes + replacement))
+                   if all(p.startswith(old_prefixes[0]) for p in replacement) else None)
     single_mode = len(non_empty) == 1
     single_rstrip = old_lines[non_empty[0]].rstrip(" \t") if single_mode else ""
     old_ranks = (
@@ -126,7 +141,7 @@ def _find_whitespace_only_matches_checked(
         else _indent_ranks([_indent_cols(old_lines[k]) for k in non_empty])
     )
 
-    raw_lines = _split_lines_lf(content)
+    raw_lines = content.split("\n")
     n = len(raw_lines)
     if m > n:
         return ([], 0)
@@ -137,29 +152,8 @@ def _find_whitespace_only_matches_checked(
     matches: list[tuple[int, int]] = []
     structural_mismatches = 0
     line_starts: list[int] | None = None
-    limit = n - m + 1
-
-    for i in range(limit):
-        if cmp_lines[i + anchor_k].strip(" \t") != anchor_text:
-            continue
-        matched_text = True
-        for k in range(m):
-            if cmp_lines[i + k].strip(" \t") != old_stripped[k]:
-                matched_text = False
-                break
-        if not matched_text:
-            continue
-
-        if single_mode:
-            if cmp_lines[i + non_empty[0]].rstrip(" \t") != single_rstrip:
-                structural_mismatches += 1
-                continue
-        else:
-            file_indents = [_indent_cols(cmp_lines[i + k]) for k in non_empty]
-            if _indent_ranks(file_indents) != old_ranks:
-                structural_mismatches += 1
-                continue
-
+    previous_end = 0
+    for i in _matching_windows((line.strip() for line in raw_lines), [line.strip() for line in old_lines]):
         if line_starts is None:
             line_starts = [0] * (n + 1)
             pos = 0
@@ -168,6 +162,26 @@ def _find_whitespace_only_matches_checked(
                 line_starts[idx + 1] = pos
         start = line_starts[i]
         end = min(len(content), line_starts[i + m] - 1)
+        if start < previous_end:
+            # No replacement policy can authorize two intersecting windows.
+            return ([], 1)
+        previous_end = end
+        if any(cmp_lines[i + k].strip(" \t") != token for k, token in enumerate(old_stripped)):
+            # Hermes strips Unicode whitespace too: count such collisions but
+            # do not authorize modifying them as ASCII formatting drift.
+            structural_mismatches += 1
+            continue
+        if single_mode:
+            if cmp_lines[i + non_empty[0]].rstrip(" \t") != single_rstrip:
+                structural_mismatches += 1
+                continue
+        else:
+            file_indents = [_indent_cols(cmp_lines[i + k]) for k in non_empty]
+            if (_indent_ranks(file_indents) != old_ranks or not _safe_reanchor(
+                    old_prefixes, [_prefix(cmp_lines[i + k]) for k in non_empty], shift_kinds)):
+                structural_mismatches += 1
+                continue
+
         matches.append((start, end))
 
     return (matches, structural_mismatches)

@@ -388,18 +388,121 @@ def test_preflight_blocks_whitespace_drift_when_structurally_different_copy_exis
     assert "differing indentation structure" in blocked["message"]
 
 
+@pytest.mark.parametrize("file_text,old,new", [
+    ("        x\n    y\n", "    x\ny", "    X\nY"),
+    ("\talpha\n\t\tbeta\n", "    alpha\n        beta", "    A\n        B"),
+    ("        alpha\n            beta\n", "    alpha\n        beta", "    A\nB"),
+])
+def test_fg02_literal_reanchor(tmp_path, file_text, old, new):
+    target = tmp_path / "indent.txt"
+    target.write_bytes(file_text.encode())
+    result = preflight_patch_call("patch", {"path": str(target), "old_string": old, "new_string": new})
+    assert result and result["action"] == "block"
+
+
+def test_fg03_replace_all_disjoint(tmp_path):
+    path = tmp_path / "items"
+    args = {"path": str(path), "old_string": "a\na", "new_string": "item", "replace_all": True}
+    path.write_bytes(b"  a\n  a\n  a\n")
+    result = preflight_patch_call("patch", args)
+    assert result and result["action"] == "block"
+    path.write_bytes(b"  a\n  a\n-\n  a\n  a\n")
+    assert preflight_patch_call("patch", args) is None
+
+
+def test_fg03_replacement_prefixes_checked_once(monkeypatch):
+    checks = 0
+    prefix = _CORE._prefix
+
+    class ReplacementPrefix(str):
+        def startswith(self, *args):
+            nonlocal checks
+            checks += 1
+            return super().startswith(*args)
+
+    monkeypatch.setattr(_CORE, "_prefix", lambda line: (
+        ReplacementPrefix(prefix(line)) if line.endswith("new") else prefix(line)))
+    matches, collisions = _CORE._find_whitespace_only_matches_checked(
+        "    a\n      b\n" * 32, "  a\n    b", "  new\n" * 64)
+    assert len(matches) == 32 and not collisions
+    assert checks <= 64
+
+
+def test_fg03_shared_empty_boundary_is_disjoint(tmp_path):
+    content = "\n  a \n\n  a \n"
+    old = "\n  a\n"
+    assert find_whitespace_only_matches(content, old) == [(0, 6), (6, 12)]
+    path = tmp_path / "items"
+    path.write_bytes(content.encode())
+    assert preflight_patch_call("patch", {"path": str(path), "old_string": old,
+                                         "new_string": "item", "replace_all": True}) is None
+
+
+@pytest.mark.parametrize("body", [
+    "*** Begin Patch\n*** Add File: new.txt\n+ok\n*** End Patch\n*** Update File: example.txt",
+    "*** Update File: ignored.txt\r\n***  Begin Patch\r\n*** Add File: new.txt\r\n+ok\r\n*** End Patch",
+])
+def test_fg04_v4a_ignores_updates_outside_patch(body):
+    assert preflight_patch_call("patch", {"patch": body}) is None
+
+
+@pytest.mark.parametrize("m", [128, 512])
+def test_fg03_repeated_anchor_scaling(m):
+    # Count line comparisons rather than clock ticks on the repeated-prefix miss.
+    comparisons = 0
+
+    class Token(str):
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+        def __ne__(self, other):
+            return not self == other
+
+    lines = [Token("a") for _ in range(4000)]
+    pattern = [Token("a") for _ in range(m - 1)] + [Token("b")]
+    assert list(_CORE._matching_windows(lines, pattern)) == []
+    assert 0 < comparisons <= 4 * (len(lines) + m)
+
+
+@pytest.mark.parametrize("data,old,allowed", [
+    (b"\xef\xbb\xbfentry   \r\nend\r\n", "entry\nend", True),
+    (b"\xff\nentry\n", "absent", False),
+    (b"one\r\n  two\r\none\ntwo\n", "one\n  two", False),
+    (b"one\rtwo\n", "one\ntwo", False),
+    (b"alpha \nbeta\nnext\n", "alpha\nbeta\n", False),
+])
+def test_fg04_matching_view(tmp_path, data, old, allowed):
+    path = tmp_path / "sample"
+    path.write_bytes(data)
+    result = preflight_patch_call("patch", {"path": str(path), "old_string": old, "new_string": "new"})
+    assert (result is None) == allowed
+
+
+@pytest.mark.parametrize("mode,blocked", [(None, False), ("patch", True), ("replace", True)])
+def test_fg04_mixed_shape(tmp_path, mode, blocked):
+    path = tmp_path / "sample"
+    path.write_text("present")
+    args = {"path": str(path), "patch": "*** Update File: demo\n-old\n+new", "old_string": "absent",
+            "new_string": "new", "mode": mode}
+    result = preflight_patch_call("patch", args)
+    assert (result is not None and result["action"] == "block") == blocked
+
+
 # --- preflight_patch_call contract tests ---
 
 
-def test_preflight_allows_exact_unique_match(tmp_path):
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_preflight_allows_exact_unique_match(tmp_path, eol):
     target = tmp_path / "ok.py"
-    target.write_text(WRONG_REGION_CONTENT, encoding="utf-8")
+    target.write_bytes(WRONG_REGION_CONTENT.replace("\n", eol).encode("utf-8"))
     assert preflight_patch_call(
         "patch",
         {
             "path": str(target),
-            "old_string": "    audit_log(request.user_id)\n",
-            "new_string": "    audit_log(request.user_id, strict=True)\n",
+            "old_string": "    audit_log(request.user_id)" + eol,
+            "new_string": "    audit_log(request.user_id, strict=True)" + eol,
         },
     ) is None
 
@@ -429,7 +532,7 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
     assert preflight_patch_call(
         "patch",
         {"patch": "*** Begin Patch\n*** Update File: a.py\n@@\n-a\n+b\n*** End Patch\n"},
-    ) is None
+    )["action"] == "block"
     # Missing file -> pass through so Hermes's patch tool emits its native file error.
     assert preflight_patch_call(
         "patch",
@@ -440,13 +543,13 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
         "patch",
         {"path": str(tmp_path), "old_string": "a", "new_string": "b"},
     ) is None
-    # Invalid UTF-8 -> pass through.
+    # Undecodable bytes survive matching; an absent anchor is still blocked.
     bad_utf8 = tmp_path / "binary.bin"
     bad_utf8.write_bytes(b"\xff\xfe\x00\x80")
     assert preflight_patch_call(
         "patch",
         {"path": str(bad_utf8), "old_string": "a", "new_string": "b"},
-    ) is None
+    )["action"] == "block"
 
 
 # --- Log-once pass-through verification ---
@@ -455,7 +558,7 @@ def test_preflight_passes_through_v4a_non_patch_and_unreadable(tmp_path):
 def test_passthrough_logs_once_per_reason(tmp_path, caplog):
     """V4A, unknown shape, and unreadable file pass through and log exactly once each."""
     _reset_passthrough_log_state()
-    v4a = {"patch": "*** Begin Patch\n*** Update File: a.py\n@@\n-a\n+b\n*** End Patch\n"}
+    v4a = {"patch": "*** Begin Patch\n*** Add File: a.py\n+b\n*** End Patch\n"}
     missing = {"path": str(tmp_path / "does_not_exist.py"), "old_string": "a", "new_string": "b"}
 
     with caplog.at_level(logging.INFO, logger=_ADAPTER.logger.name):

@@ -1,8 +1,8 @@
 name: fuzzy-guard
 version: 1.0.0
 description: >-
-  Replace-mode patch preflight guard (issue #54572) - blocks non-exact or
-  ambiguous replace-mode patch calls via pre_tool_call before fuzzy fallback
-  can run; passes through V4A patches and unreadable files.
+  Check local replacements before Hermes applies a patch (issue #54572).
+  Allow exact or unambiguous, structure-preserving whitespace matches.
+  Block overlapping fallback matches, non-local targets and V4A update hunks.
 provides_hooks:
   - pre_tool_call
