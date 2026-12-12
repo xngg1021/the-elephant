@@ -1,0 +1,260 @@
+name: Ledger, engine and guard rehearsal
+on:
+  push:
+    branches: [ci/ledger-engine-guard]
+permissions:
+  contents: read
+env:
+  OPS: df63daf2dfde77d190908081e4067e997b0052b8
+  BASE: 1ea30bfb7baaa93eb759e6866c1107f3a4c550bd
+  LEDGER: b66e9b0079eb2be02261c504bfd95bd7dad29a17
+  ENGINE: af62ff1b33df3149b48979e58337b796516bd5b8
+  GUARD: a53a6e842346f37080a725530f02b21226bd70a9
+  JOINT_TREE: e3d73f5da2fa20f48815d0d0dd7e484989ea96b6
+  AUDIT: 930e531eaa9cc585bffcffd8b24048b07e89ba26
+  DISPATCH: 55a208921180c93ddbd1209438709911db704971
+  HOST: a97930ecec60363a236a436391b7092df86aee40
+  CHAIN: 54225890294f35b7a5c9e13372a192929689a9de
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+jobs:
+  native:
+    if: github.repository == 'xngg1021/the-elephant'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ledger, engine, joint]
+        target:
+          - {os: ubuntu-latest, py: '3.12'}
+          - {os: windows-latest, py: '3.12'}
+          - {os: macos-latest, py: '3.12'}
+          - {os: ubuntu-latest, py: '3.11'}
+          - {os: ubuntu-latest, py: '3.13'}
+          - {os: ubuntu-latest, py: '3.14'}
+    name: ${{ matrix.suite }} / ${{ matrix.target.os }} / ${{ matrix.target.py }}
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 15
+    env:
+      SUITE: ${{ matrix.suite }}
+      PY_VERSION: ${{ matrix.target.py }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.ENGINE }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.target.py }}
+      - name: Bind source trees and check ledger bytes without EOL conversion
+        id: inputs
+        run: |
+          set -euo pipefail
+          test "$(git -C repo rev-parse HEAD)" = "$ENGINE"
+          test "$(git -C repo merge-tree --write-tree "$OPS" "$LEDGER")" = c964132ec61e5a0d7b96e1bc7234f3fba86bd72e
+          test "$(git -C repo merge-tree --write-tree "$BASE" "$ENGINE")" = b017930ea7df78822f7704b8adf1f8cff4d74bfc
+          test "$(git -C repo merge-tree --write-tree "$BASE" "$GUARD")" = 85fe5f9f01e7b4eae7be6e38c612a76f657f85a6
+          git -C repo -c core.autocrlf=false worktree add -q --detach ../ledger "$LEDGER"
+          git -C repo show "$AUDIT:kernel/check_pins.py" > check_pins.py
+          git -C repo show "$DISPATCH:check_task_dispatch.py" > dispatch.py
+          python - <<'PY'
+          import hashlib, json, os, subprocess as sp
+          from pathlib import Path
+          root = Path('ledger')
+          def git(*args):
+              return sp.check_output(['git', '-C', str(root), *args])
+          assert git('rev-parse', 'HEAD').decode().strip() == os.environ['LEDGER']
+          assert git('rev-parse', 'HEAD^{tree}').decode().strip() == 'c964132ec61e5a0d7b96e1bc7234f3fba86bd72e'
+          assert not git('diff', '--name-only', os.environ['OPS'], 'HEAD', '--', 'bot', '.github')
+          pins = json.loads(git('show', 'HEAD:kernel/receipts.json'))['files']
+          assert len(pins) == 74
+          for path, digest in pins.items():
+              blob = git('cat-file', 'blob', 'HEAD:' + path)
+              assert blob == (root / path).read_bytes() and hashlib.sha256(blob).hexdigest() == digest, path
+          print('LEDGER_PINS', os.environ['LEDGER'], len(pins), 'git-and-disk')
+          PY
+      - name: Reproduce both conflicts and build the reviewed tree only on the runner
+        if: matrix.suite == 'joint'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, subprocess as sp, hashlib, json
+          from pathlib import Path
+          def git(*args):
+              return sp.check_output(['git', *args]).decode().strip()
+          engine, guard, tree = (os.environ[k] for k in ('ENGINE', 'GUARD', 'JOINT_TREE'))
+          probe, receipt = 'kernel/probes.py', 'kernel/receipts.json'
+          assert git('merge-base', engine, guard) == os.environ['BASE']
+          for left, right in ((guard, engine), (engine, guard)):
+              r = sp.run(['git', 'merge-tree', '--write-tree', '--name-only', left, right], capture_output=True, text=True)
+              assert r.returncode == 1, r.stderr
+              auto, *conflicts = r.stdout.split('\n\n')[0].splitlines()
+              assert set(conflicts) == {probe, receipt}, conflicts
+              print('CONFLICTS', left, right, sorted(conflicts))
+          git('read-tree', '-m', '-u', 'HEAD', auto)
+          before = git('show', engine + ':' + probe)
+          after = git('show', guard + ':' + probe)
+          marker = 'def required_instruments'
+          card = before[before.index('def card_measurement'):before.index(marker)]
+          merged = after.replace(marker, card + marker).replace('probe = {', 'probe = {"card-measurement": card_measurement, ')
+          Path(probe).write_bytes((merged + '\n').encode())
+          doc = json.loads(git('show', engine + ':' + receipt))
+          # Preserve the timestamp of the reviewed resolution, recompute every digest.
+          doc['generated_at'] = '2026-12-12T08:04:01Z'
+          doc['files'] = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in doc['files']}
+          Path(receipt).write_bytes((json.dumps(doc, indent=2) + '\n').encode())
+          git('add', '--', probe, receipt)
+          assert git('write-tree') == tree
+          assert set(git('diff', '--name-only', auto, tree).splitlines()) == {probe, receipt}
+          commit = git('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit-tree', tree,
+                       '-p', engine, '-p', guard, '-m', 'Local integration rehearsal only')
+          git('checkout', '-q', '--detach', commit)
+          assert git('show', '-s', '--format=%P') == engine + ' ' + guard
+          print('RESOLVED_TREE', tree, 'parents', engine, guard)
+          PY
+      - name: Check engine pins and the exact ledger reference
+        if: matrix.suite != 'ledger'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(if [[ $SUITE == joint ]]; then printf '%s' "$JOINT_TREE"; else printf '%s' b017930ea7df78822f7704b8adf1f8cff4d74bfc; fi)"
+          test "$(<kernel/ledger-ref.txt)" = "$LEDGER"
+          python -I ../check_pins.py
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: kvnloo/hermes-memory-chain
+          ref: ${{ env.CHAIN }}
+          path: chain
+          persist-credentials: false
+      - if: matrix.suite != 'ledger'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HOST }}
+          path: host
+          persist-credentials: false
+      - name: Install the test dependencies and ARK 3.1.0 for each engine interpreter
+        run: |
+          set -euo pipefail
+          test "$(git -C chain rev-parse HEAD)" = "$CHAIN"
+          if [[ $SUITE == ledger ]]; then
+            python -m pip install -q 'pytest>=8' 'pyyaml>=6'
+          else
+            test "$(git -C host rev-parse HEAD)" = "$HOST"
+            python -m pip install -q -r repo/requirements.txt academic-research-kernel==3.1.0
+          fi
+      - name: Diagnose a separate Windows autocrlf checkout
+        if: runner.os == 'Windows' && matrix.suite != 'ledger'
+        run: |
+          set -euo pipefail
+          git -C repo -c core.autocrlf=true worktree add -q --detach ../converted "$LEDGER"
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess as sp, sys
+          root = Path('converted')
+          pins = json.loads((root / 'kernel/receipts.json').read_bytes())['files']
+          changed = [k for k, v in pins.items() if hashlib.sha256((root / k).read_bytes()).hexdigest() != v]
+          assert all(hashlib.sha256((root / k).read_bytes().replace(b'\r\n', b'\n')).hexdigest() == pins[k] for k in changed)
+          r = sp.run([sys.executable, 'repo/kernel/exports.py', 'converted'], capture_output=True, text=True)
+          print('WINDOWS_EOL', os.environ['SUITE'], 'changed', len(changed), 'of', len(pins), 'exit', r.returncode, r.stderr.splitlines()[-1:])
+          if changed:
+              assert r.returncode != 0 and 'historical observation changed:' in r.stderr, r.stderr
+              print('::warning::CRLF conversion invalidates the ledger. The byte-preserving checkout is tested separately.')
+          else:
+              assert r.returncode == 0, r.stderr
+          PY
+      - name: Verify and render the compact ledger, rebuild and compare every original edition file
+        if: matrix.suite != 'ledger'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          test ! -e ../ledger/archive/ark-3.1.0-edition-1
+          python kernel/exports.py ../ledger
+          python render_site.py --ledger ../ledger --out ../site
+          test -s ../site/index.html
+          test -s ../site/archive/ark-3.1.0-edition-1.sha256.txt.html
+          python kernel/exports.py ../ledger --build-edition
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess as sp
+          root = Path('../ledger')
+          edition = 'archive/ark-3.1.0-edition-1'
+          old = '776805fe6b9ae2c5748b18d5afa9ad7c814ef38d'
+          def git(*args):
+              return sp.check_output(['git', '-C', str(root), *args])
+          assert git('rev-parse', 'HEAD^').decode().strip() == old
+          paths = git('ls-tree', '-r', '--name-only', old, '--', edition).decode().splitlines()
+          assert len(paths) == 47 and set(paths) == {f.relative_to(root).as_posix() for f in (root / edition).rglob('*') if f.is_file()}
+          for path in paths:
+              assert (root / path).read_bytes() == git('show', old + ':' + path), path
+          raw = (root / edition / 'supersessions.json').read_bytes()
+          digest = hashlib.sha256(raw).hexdigest()
+          assert (root / (edition + '.sha256.txt')).read_bytes() == (digest + '  ark-3.1.0-edition-1/supersessions.json\n').encode()
+          assert len(json.loads(raw)['pairs']) == 23
+          print('EDITION', os.environ['SUITE'], os.environ['LEDGER'], len(paths), digest)
+          PY
+      - name: Run real task dispatch and both probes on the joint tree
+        if: matrix.suite == 'joint'
+        working-directory: repo
+        env:
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+          HERMES_HOME: ${{ runner.temp }}/dispatch-home
+          CANDIDATE: ${{ env.JOINT_TREE }}
+        run: |
+          set -euo pipefail
+          for probe in card-measurement fuzzy-overlap; do
+            for mode in regression allow; do python -I kernel/probes.py . "$probe" "$mode"; done
+          done
+          python -m pip install -q --only-binary=:all: --target ../extra requests==2.34.2 psutil==7.2.2
+          PYTHONPATH="$(python -c 'from pathlib import Path; print(Path("../extra").resolve())')" python ../dispatch.py
+      - name: Run native suite and report failures without dropping test cases
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        env:
+          KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/chain/memory-chain
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+          HERMES_HOME: ${{ runner.temp }}/native-home
+        run: |
+          set -euo pipefail
+          if [[ $SUITE == ledger ]]; then cd ledger; else cd repo; fi
+          python - <<'PY'
+          import json, os, platform, subprocess as sp, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+          def git(*args):
+              return sp.check_output(['git', *args], text=True).strip()
+          suite = os.environ['SUITE']
+          system = platform.system()
+          assert system == {'Windows':'Windows', 'Linux':'Linux', 'macOS':'Darwin'}[os.environ['RUNNER_OS']]
+          assert os.environ['PY_VERSION'] == '%d.%d' % sys.version_info[:2]
+          head, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
+          if suite == 'joint':
+              assert tree == os.environ['JOINT_TREE']
+              assert git('show', '-s', '--format=%P') == os.environ['ENGINE'] + ' ' + os.environ['GUARD']
+          else:
+              assert head == os.environ[suite.upper()]
+          args = ['proto', 'conversions/54572-fuzzy-guard']
+          if suite == 'ledger':
+              args += ['bot', 'kernel/test_check_40_8_map.py']
+          elif system == 'Linux' and sys.version_info[:2] == (3, 12):
+              args += ['bot', 'kernel/test_exports.py']
+          report = Path('../tests.xml')
+          r = sp.run([sys.executable, '-m', 'pytest', '-q', '--tb=short', '-p', 'no:cacheprovider', *args, '--junitxml=' + str(report)])
+          tests = ET.parse(report).findall('.//testcase')
+          failed = [t.get('name') for t in tests if t.find('failure') is not None or t.find('error') is not None]
+          skipped = [t.get('name') for t in tests if t.find('skipped') is not None]
+          passed = len(tests) - len(failed) - len(skipped)
+          print('SUITE_RESULT', json.dumps(dict(suite=suite, head=head, tree=tree, os=system, python=platform.python_version(),
+                args=args, passed=passed, failed=failed, skipped=skipped, rc=r.returncode)), flush=True)
+          expected = {'ledger': 44, 'engine': 307 if 'bot' in args else 94, 'joint': 335 if 'bot' in args else 120}
+          assert len(tests) == expected[suite] and r.returncode == 0 and not failed and not skipped
+          assert not git('diff', '--name-only', 'HEAD')
+          if suite != 'ledger':
+              sp.run([sys.executable, '-I', '../check_pins.py'], check=True)
+          PY
