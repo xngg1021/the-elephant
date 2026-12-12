@@ -1,0 +1,54 @@
+name: Replay changed cases
+on:
+  pull_request:
+    paths: ['checks/cases.json', 'checks/probes.py', 'checks/cases/*.json', 'checks/cases/*.py']
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify the one-time inventory move
+        id: migration
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$BASE:checks/cases.json" 2>/dev/null &&
+             git diff --quiet "$BASE" "$GITHUB_SHA" -- checks/cases/ &&
+             git diff --quiet "$BASE:kernel/cases.json" "$GITHUB_SHA:checks/cases.json" &&
+             git diff --quiet "$BASE:kernel/probes.py" "$GITHUB_SHA:checks/probes.py"; then
+            printf 'moved=true\n' >> "$GITHUB_OUTPUT"
+            printf 'Unchanged case files moved; no regression receipt applies.\n'
+          fi
+      - name: Capture and replay the PR merge offline
+        if: steps.migration.outputs.moved != 'true'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/receipt"
+          offline=(docker run --rm --network none --user "$(id -u):$(id -g)"
+            --cap-drop=ALL --security-opt=no-new-privileges --read-only
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --env HOME=/tmp
+            --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo
+            --volume "$RUNNER_TEMP/receipt:/receipt"
+            python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
+            python -I kernel/merge_receipt.py --out /receipt)
+          "${offline[@]}" --base "$BASE" --candidate "$CANDIDATE" --merge "$GITHUB_SHA"
+          "${offline[@]}" --verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.migration.outputs.moved != 'true'
+        with:
+          name: replay-${{ github.sha }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 7

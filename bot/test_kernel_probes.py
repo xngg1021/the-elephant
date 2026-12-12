@@ -1,4 +1,4 @@
-"""Run the pinned comparative probes (kernel/probes.py + kernel/cases.json) against this tree.
+"""Run the pinned comparative probes (checks/probes.py and component cases) against this tree.
 
 Each case runs in allow mode (normal behavior must hold) and deny mode (the
 regression must be caught). The single deny-mode exception is
@@ -18,16 +18,20 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PROBE = ROOT / "kernel" / "probes.py"
-CASES = json.loads((ROOT / "kernel" / "cases.json").read_text(encoding="utf-8"))
+PROBE = ROOT / "checks" / "probes.py"
+CASES = json.loads((ROOT / "checks" / "cases.json").read_text(encoding="utf-8"))
+
+COMPONENTS = {p.stem: p for p in (ROOT / "checks/cases").glob("*.json")}
+ALL = {**CASES, **{k: json.loads(p.read_bytes()) for k, p in COMPONENTS.items()}}
 
 # Documented policy difference: warn-not-block for missing instruments.
 DENY_EXPECTED = {"required-instruments": False}
 
 
 def run_probe(case: str, mode: str) -> dict:
+    probe = COMPONENTS[case].with_suffix(".py") if case in COMPONENTS else PROBE
     result = subprocess.run(
-        [sys.executable, "-I", str(PROBE), str(ROOT), case, mode],
+        [sys.executable, "-I", str(probe), str(ROOT), case, mode],
         capture_output=True,
         text=True,
         timeout=90,
@@ -36,14 +40,14 @@ def run_probe(case: str, mode: str) -> dict:
     return json.loads(result.stdout), result.returncode
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", sorted(ALL))
 def test_probe_allow_mode(case):
     observation, rc = run_probe(case, "allow")
     assert observation == {"case": case, "mode": "allow", "passed": True}
     assert rc == 0
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", sorted(ALL))
 def test_probe_deny_mode(case):
     expected = DENY_EXPECTED.get(case, True)
     observation, rc = run_probe(case, "deny")
@@ -62,7 +66,9 @@ def test_cases_json_matches_probe_dispatch():
 
 
 def test_every_declared_case_maps_to_a_finding_and_source():
-    for case, spec in CASES.items():
+    assert set(COMPONENTS).isdisjoint(CASES)
+    assert set(COMPONENTS) == {p.stem for p in (ROOT / "checks/cases").glob("*.py")}
+    for case, spec in ALL.items():
         assert re.fullmatch(r"[a-z0-9-]+", case)
         assert set(spec) == {"finding", "source"}
         assert (ROOT / spec["source"]).is_file(), f"{case}: missing source {spec['source']}"

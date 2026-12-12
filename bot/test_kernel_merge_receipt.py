@@ -138,3 +138,58 @@ def test_capture_refuses_policy_divergent_case_loudly(tmp_path):
     with pytest.raises(ValueError, match="invalid observation"):
         merge_receipt.capture(repo, base, candidate, merge, tmp_path / "receipt")
     assert not (tmp_path / "receipt" / "receipt.json").exists()
+
+
+def test_case_selection_ignores_base_only_revision(mini_repo):
+    repo, base, candidate, merge = mini_repo
+    git(repo, 'checkout', '-q', '--detach', base)
+    folder = repo / 'checks/cases'
+    folder.mkdir(parents=True)
+    (folder / 'other.json').write_text(json.dumps(TOY_CASES['fixed-value']), encoding='utf-8')
+    (folder / 'other.py').write_text(TOY_PROBE, encoding='utf-8')
+    git(repo, 'add', 'checks')
+    git(repo, 'commit', '-qm', 'independent fix')
+    other = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'merge', '-q', '--no-ff', candidate, '-m', 'merge fix')
+    result = git(repo, 'rev-parse', 'HEAD')
+    assert set(merge_receipt.lookup_cases(repo, other, result)) == {'fixed-value'}
+    assert set(merge_receipt.lookup_cases(repo, candidate, result)) == {'other'}
+
+
+def test_probe_only_revision_is_selected(mini_repo):
+    repo, _, _, _ = mini_repo
+    folder = repo / 'checks/cases'
+    folder.mkdir(parents=True)
+    (folder / 'single.json').write_text(json.dumps(TOY_CASES['fixed-value']), encoding='utf-8')
+    probe = folder / 'single.py'
+    probe.write_text(TOY_PROBE, encoding='utf-8')
+    git(repo, 'add', 'checks')
+    git(repo, 'commit', '-qm', 'component case')
+    base = git(repo, 'rev-parse', 'HEAD')
+    probe.write_text(TOY_PROBE + '\n# revised probe\n', encoding='utf-8')
+    git(repo, 'commit', '-qam', 'revise probe only')
+    assert set(merge_receipt.lookup_cases(repo, base, 'HEAD')) == {'single'}
+
+
+def test_docs_exempt_only_their_own_pins(mini_repo):
+    import hashlib
+    repo, _, _, base = mini_repo
+    pins = repo / 'checks/pins/view.sha256'
+    pins.parent.mkdir(parents=True)
+    (repo / 'README.md').write_bytes(b'notes\n')
+    digest = hashlib.sha256(b'notes\n').hexdigest()
+    pins.write_bytes(f'{digest}  README.md\n'.encode())
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-qm', 'only documentation')
+    assert not merge_receipt.lookup_cases(repo, base, 'HEAD')
+    pins.write_bytes(pins.read_bytes() + f'{digest}  src/value.txt\n'.encode())
+    git(repo, 'commit', '-qam', 'unrelated pin')
+    with pytest.raises(ValueError, match='new or revised case'):
+        merge_receipt.lookup_cases(repo, base, 'HEAD')
+
+
+def test_replay_watches_inventory_and_probes():
+    import yaml
+    workflow = ROOT / '.github/workflows/replay.yml'
+    paths = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)['on']['pull_request']['paths']
+    assert {'checks/cases.json', 'checks/probes.py', 'checks/cases/*.json', 'checks/cases/*.py'} <= set(paths)

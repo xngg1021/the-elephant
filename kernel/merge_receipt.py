@@ -11,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-PROBE = "kernel/probes.py"
-CASES = "kernel/cases.json"
 STAGES = {"base": (False, "regression"), "merged": (True, "regression"),
           "allowed": (True, "allow"), "withdrawn": (False, "regression")}
 
@@ -53,32 +51,86 @@ def checkout(repo, revision, path):
         git(repo, "worktree", "remove", "--force", str(path))
 
 
+def inventory(repo, rev):
+    paths = set(git(repo, "ls-tree", "-r", "--name-only", rev, "--", "checks", "kernel").decode().splitlines())
+    parent = "checks" if "checks/cases.json" in paths else "kernel"
+    path = parent + "/cases.json"
+    items = json.loads(git(repo, "show", f"{rev}:{path}")) if path in paths else {}
+    entries = {key: (spec, parent + "/probes.py") for key, spec in items.items()}
+    for name in sorted(p for p in paths if p.startswith("checks/cases/") and p.endswith(".json")):
+        case = Path(name).stem
+        if case in entries or not re.fullmatch("[a-z0-9-]+", case):
+            raise ValueError("invalid or duplicate case")
+        probe = name[:-5] + ".py"
+        if probe not in paths:
+            raise ValueError("case has no probe")
+        entries[case] = json.loads(git(repo, "show", f"{rev}:{name}")), probe
+    return entries
+
+
+def documentation_only(repo, base, head, paths):
+    """Allow only the changed Markdown blobs and their exact old/new checksum rows."""
+    docs = {p for p in paths if p.endswith('.md')}
+    for path in paths - docs - {'kernel/receipts.json'}:
+        if not docs or not re.fullmatch(r'checks/pins/[^/]+\.sha256', path):
+            return False
+        def rows(rev):
+            if not git(repo, 'ls-tree', rev, '--', path):
+                return set()
+            return set(git(repo, 'show', f'{rev}:{path}').decode().splitlines())
+        before, after = rows(base), rows(head)
+        if before == after:
+            return False
+        for rev, delta in ((base, before - after), (head, after - before)):
+            for line in delta:
+                digest, _, name = line.partition('  ')
+                if name not in docs or digest != sha(git(repo, 'show', f'{rev}:{name}')):
+                    return False
+    return True
+
+
 def lookup_cases(repo, base, head):
-    current = json.loads(git(repo, "show", f"{head}:{CASES}"))
-    exists = git(repo, "ls-tree", "--name-only", base, CASES)
-    previous = json.loads(git(repo, "show", f"{base}:{CASES}")) if exists else {}
-    changed = {k: v for k, v in current.items() if previous.get(k) != v}
+    current = inventory(repo, head)
+    previous = inventory(repo, base)
+    paths = set(git(repo, 'diff', '--no-renames', '--name-only', '-z', base, head).decode().split('\0')[:-1])
+    changed = {k: spec for k, (spec, probe) in current.items()
+               if k not in previous or previous[k][0] != spec or
+               (probe.startswith('checks/cases/') and probe in paths)}
     if not changed:
-        paths = git(repo, "diff", "--name-only", base, head).decode().splitlines()
-        if any(not p.endswith(".md") and p != "kernel/receipts.json" for p in paths):
+        if not documentation_only(repo, base, head, paths):
             raise ValueError("code changes need a new or revised case; a previous fix is not evidence for this change")
     return changed
 
 
+def selected(repo, base, head, merge):
+    cases = lookup_cases(repo, base, merge)
+    entries = inventory(repo, head)
+    merged = inventory(repo, merge)
+    probes = {}
+    for key in cases:
+        if entries.get(key) != merged[key]:
+            raise ValueError("merged case differs from candidate")
+        path = entries[key][1]
+        probes[key] = git(repo, "show", f"{head}:{path}")
+        if probes[key] != git(repo, "show", f"{merge}:{path}"):
+            raise ValueError("merged probe differs from the candidate")
+    if not git(repo, "ls-tree", "--name-only", head, "checks/cases.json") and not any(
+            entries[k][1].startswith("checks/") for k in cases):
+        return cases, probes, sha(git(repo, "show", f"{head}:kernel/probes.py"))
+    digest = sha(json.dumps({key: sha(data) for key, data in probes.items()}, sort_keys=True).encode())
+    return cases, probes, digest
+
+
 def capture(repo, base, head, merge, out):
     tree = binding(repo, base, head, merge)
-    probes = git(repo, "show", f"{head}:{PROBE}")
-    if probes != git(repo, "show", f"{merge}:{PROBE}"):
-        raise ValueError("merged probe differs from the candidate")
-    cases = lookup_cases(repo, base, head)
+    cases, probes, digest = selected(repo, base, head, merge)
     out.mkdir(parents=True, exist_ok=True)
     evidence = {"schema": 1, "base": base, "candidate": head, "merge": merge, "merge_tree": tree,
-                "probe_sha256": sha(probes), "cases": {}}
+                "probe_sha256": digest, "cases": {}}
     (out / "merge.commit").write_bytes(git(repo, "cat-file", "commit", merge))
     with tempfile.TemporaryDirectory() as temp:
         tmp = Path(temp)
         probe = tmp / "probe.py"
-        probe.write_bytes(probes)
         with checkout(repo, base, tmp / "base") as before, checkout(repo, merge, tmp / "merge") as after:
             for case, spec in cases.items():
                 if not re.fullmatch(r"[a-z0-9-]+", case):
@@ -93,6 +145,7 @@ def capture(repo, base, head, merge, out):
                     if object_id(git(after, "write-tree")) != object_id(git(repo, "rev-parse", base + "^{tree}")):
                         raise ValueError("withdrawing the candidate did not restore the base tree")
                 for case, data in evidence["cases"].items():
+                    probe.write_bytes(probes[case])
                     result = subprocess.run([sys.executable, "-I", str(probe), str(target), case, mode],
                                             capture_output=True, timeout=90)
                     # A missing module, collection error or unrelated process failure is not a red control.
@@ -113,9 +166,9 @@ def verify(repo, folder, replay=True):
     merge_oid = subprocess.check_output(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"], input=raw_merge)
     if object_id(merge_oid) != doc["merge"] or binding(repo, doc["base"], doc["candidate"], doc["merge"]) != doc["merge_tree"]:
         raise ValueError("incorrect merge receipt binding")
-    if sha(git(repo, "show", f"{doc['candidate']}:{PROBE}")) != doc["probe_sha256"]:
+    cases, _, digest = selected(repo, doc["base"], doc["candidate"], doc["merge"])
+    if digest != doc["probe_sha256"]:
         raise ValueError("probe binding mismatch")
-    cases = lookup_cases(repo, doc["base"], doc["candidate"])
     if set(cases) != set(doc["cases"]):
         raise ValueError("case inventory mismatch")
     for case, row in doc["cases"].items():
