@@ -26,6 +26,21 @@ def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8').strip()
 
 
+def git_bash(git_exe, env):
+    roots = []
+    if git_exe:
+        root = Path(git_exe).resolve().parent.parent
+        if root.name.lower() in ('mingw64', 'mingw32', 'clangarm64', 'usr'):
+            root = root.parent
+        roots.append(root)
+    roots.extend(Path(env[key])/'Git' for key in ('ProgramW6432','ProgramFiles','ProgramFiles(x86)') if env.get(key))
+    for root in roots:
+        for shell in (root/'bin/bash.exe', root/'usr/bin/bash.exe'):
+            if shell.is_file() and (root/'usr/bin/sh.exe').is_file():
+                return root, shell
+    raise RuntimeError(f'Git for Windows Bash required (git={git_exe}, roots={roots})')
+
+
 def suite_environment(home):
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home/'hermes'),
                PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTHONUTF8='1',
@@ -43,12 +58,9 @@ def suite_environment(home):
         env[name] = str(directory)
     paths = [str(Path(sys.executable).parent)]
     if os.name == 'nt':
-        git_root = Path(shutil.which('git.exe') or '').resolve().parent.parent
-        if git_root.name.lower() in ('mingw64', 'mingw32', 'clangarm64', 'usr'):
-            git_root = git_root.parent
-        if not (git_root/'bin/bash.exe').is_file():
-            raise RuntimeError('Git for Windows Bash required')
-        env['GIT_BASH_EXE'] = str(git_root/'bin/bash.exe')
+        git_root, shell = git_bash(shutil.which('git.exe'), env)
+        env['GIT_BASH_EXE'] = str(shell)
+        print('GIT_BASH', shell, flush=True)
         # The workflow snippets use python3, not Windows Store aliases.
         shim = home/'python3'
         shim.write_bytes(b'#!/bin/sh\nexec python "$@"\n')
