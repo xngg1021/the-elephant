@@ -1,7 +1,7 @@
 """Cold tests for fuzzy-guard (issue #54572, fix PR #54575).
 
 Covers:
-1. The standalone pure-stdlib core (`fuzzy_guard_core.py`) extracted from
+1. The standalone pure-stdlib core (`guard_matching.py`) extracted from
    PR #54575, including the exact `#54572` `audit_log` vs `validate` canary.
 2. Indentation and blank-line preservation in `_norm()`, including leading
    whitespace-only lines.
@@ -13,11 +13,12 @@ Covers:
    single one of them when applied against a file containing the opposite
    version.
 4. Package-relative imports (`__init__.py` -> `.hermes_adapter` ->
-   `.fuzzy_guard_core`) loaded via `importlib` without relying on flat
+   `.guard_matching` and the `.fuzzy_guard_core` legacy facade) without relying on flat
    `sys.path` imports.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import logging
 import sys
@@ -48,14 +49,14 @@ def _load_plugin_package(pkg_name: str = "fuzzy_guard_cold_pkg"):
 
 
 _PKG = _load_plugin_package()
-_CORE = sys.modules[f"{_PKG.__name__}.fuzzy_guard_core"]
+_CORE = sys.modules[f"{_PKG.__name__}.guard_matching"]
+_LEGACY = sys.modules[f"{_PKG.__name__}.fuzzy_guard_core"]
 _ADAPTER = sys.modules[f"{_PKG.__name__}.hermes_adapter"]
 
 FUZZY_CONTENT_FLOOR = _CORE.FUZZY_CONTENT_FLOOR
-SIMILARITY_STRATEGIES = _CORE.SIMILARITY_STRATEGIES
 _norm = _CORE._norm
 find_whitespace_only_matches = _CORE.find_whitespace_only_matches
-guard_matches = _CORE.guard_matches
+guard_matches = _LEGACY.guard_matches
 normalized_similarity = _CORE.normalized_similarity
 _reset_passthrough_log_state = _ADAPTER._reset_passthrough_log_state
 apply_guard = _ADAPTER.apply_guard
@@ -146,6 +147,52 @@ def test_non_similarity_strategy_untouched():
     matches = [(0, 10)]
     survivors = guard_matches("exact", matches, "x" * 10, "y" * 10)
     assert survivors == matches
+
+
+def test_core_does_not_choose_host_strategies():
+    # Check local imports inside functions too, before any particular path is called.
+    tree = ast.parse((PLUGIN_DIR / "guard_matching.py").read_bytes())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and node.module is not None
+            assert node.module.split(".")[0] in sys.stdlib_module_names
+        elif isinstance(node, ast.Import):
+            assert all(alias.name.split(".")[0] in sys.stdlib_module_names for alias in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert node.value not in {"block_anchor", "context_aware"}
+    assert not hasattr(_CORE, "SIMILARITY_STRATEGIES")
+    assert _CORE.similar_matches([(0, 2)], "ab", "xy") == []
+
+
+@pytest.mark.parametrize("strategy,filtered", [
+    ("block_anchor", True), ("context_aware", True), ("exact", False), ("unknown", False),
+])
+def test_legacy_guard_and_adapter(monkeypatch, strategy, filtered):
+    # A standalone caller imports these names without initializing the plugin.
+    monkeypatch.syspath_prepend(str(PLUGIN_DIR))
+    monkeypatch.delitem(sys.modules, "fuzzy_guard_core", raising=False)
+    from fuzzy_guard_core import SIMILARITY_STRATEGIES, guard_matches
+
+    assert isinstance(SIMILARITY_STRATEGIES, frozenset)
+    assert SIMILARITY_STRATEGIES == {"block_anchor", "context_aware"}
+    assert (strategy in SIMILARITY_STRATEGIES) is filtered
+    matches = [(0, 4), (4, 8)]
+    for guard in (guard_matches, apply_guard):
+        result = guard(strategy_name=strategy, matches=matches, content="samezzzz", old_string="same")
+        if filtered:
+            assert result == [(0, 4)]
+        else:
+            assert result is matches
+
+
+def test_legacy_import_by_filename_without_plugin_on_sys_path(monkeypatch):
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(PLUGIN_DIR)])
+    monkeypatch.delitem(sys.modules, "guard_matching", raising=False)
+    spec = importlib.util.spec_from_file_location("legacy_guard", PLUGIN_DIR / "fuzzy_guard_core.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.guard_matches("block_anchor", [(0, 2)], "ab", "xy") == []
 
 
 def test_similarity_floor_value():
@@ -703,7 +750,8 @@ def test_preflight_10mb_file_timeout_safety(tmp_path):
     assert len(big_content.encode("utf-8")) >= 10 * 1024 * 1024
 
     big_file = tmp_path / "big_10mb.py"
-    big_file.write_text(big_content, encoding="utf-8")
+    big_file.write_bytes(big_content.encode("utf-8"))
+    assert big_file.read_bytes().endswith(tail.encode("utf-8"))
 
     # 1. Exact match near end of file -> allowed fast.
     t0 = time.perf_counter()

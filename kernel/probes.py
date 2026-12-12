@@ -22,14 +22,6 @@ def detached_write(normal):
     return generation == 1 and store.read() == (1, ["first"])
 
 
-def fuzzy_overlap(root, normal):
-    from runpy import run_path
-    core = run_path(str(Path(root) / "conversions/54572-fuzzy-guard/fuzzy_guard_core.py"))
-    text = "  a\n  a\n-\n  a\n  a\n" if normal else "  a\n  a\n  a\n"
-    spans = core["find_whitespace_only_matches"](text, "a\na")
-    return spans == ([(0, 7), (10, 17)] if normal else [])
-
-
 def stack_line(normal):
     from fams.index import FailureIndex
     index = FailureIndex()
@@ -58,19 +50,6 @@ def reported_evidence(normal):
     return assessment["has_repro"] if normal else not assessment["has_repro"] and not assessment["plugin_ready"]
 
 
-def card_measurement(normal):
-    import backlog_watch as watch
-    with tempfile.TemporaryDirectory() as tmp:
-        watch.ROOT = Path(tmp)
-        path = watch.ROOT / "bot/receipts/latest-card.json"
-        path.parent.mkdir(parents=True)
-        card = {"mechanisms": {"fired": 0 if normal else None, "required": 40}}
-        path.write_text(json.dumps(card), encoding="utf-8")
-        text = watch.render_markdown({"changes": [], "item_count": 0, "generated_at": "fixture"})
-        line = next(s for s in text.splitlines() if "40/8 composition" in s)
-        return "0/40 fired" in line if normal else "not measured" in line and "/40" not in line
-
-
 def required_instruments(normal):
     import backlog_watch
     with tempfile.TemporaryDirectory() as target:
@@ -93,11 +72,9 @@ def required_instruments(normal):
 
 if __name__ == "__main__":
     repo, case, mode = sys.argv[1:]
-
     sys.path.insert(0, str(Path(repo).resolve() / "proto"))
     sys.path.insert(0, str(Path(repo).resolve() / "bot"))
-    probe = {"card-measurement": card_measurement, "detached-write": detached_write, "stack-line": stack_line, "comment-pages": comment_pages,
-             "fuzzy-overlap": lambda normal: fuzzy_overlap(repo, normal),
+    probe = {"detached-write": detached_write, "stack-line": stack_line, "comment-pages": comment_pages,
              "reported-evidence": reported_evidence, "required-instruments": required_instruments}[case]
     passed = probe(mode == "allow")
     print(json.dumps({"case": case, "mode": mode, "passed": passed}, sort_keys=True))

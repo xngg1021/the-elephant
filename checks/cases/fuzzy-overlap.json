@@ -1,0 +1,5 @@
+{
+  "finding": "FG-03",
+  "source": "conversions/54572-fuzzy-guard/fuzzy_guard_core.py",
+  "also": ["conversions/54572-fuzzy-guard/guard_matching.py"]
+}

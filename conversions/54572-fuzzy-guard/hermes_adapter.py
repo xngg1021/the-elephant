@@ -29,10 +29,10 @@ import os
 import re
 from typing import Any, Optional
 
-from .fuzzy_guard_core import (
+from .fuzzy_guard_core import SIMILARITY_STRATEGIES, guard_matches
+from .guard_matching import (
     _find_whitespace_only_matches_checked,
     find_whitespace_only_matches,
-    guard_matches,
 )
 
 logger = logging.getLogger(__name__)
