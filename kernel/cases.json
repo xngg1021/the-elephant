@@ -1,8 +1,4 @@
 {
-  "card-measurement": {
-    "finding": "P3-03",
-    "source": "bot/backlog_watch.py"
-  },
   "comment-pages": {
     "finding": "P2-08",
     "source": "bot/operations.py"

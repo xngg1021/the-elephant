@@ -70,7 +70,8 @@ jobs:
         # Check the live tip while holding the deploy lock, after earlier deploys have finished.
         run: |
           repo="${GITHUB_REPOSITORY#*/}"; base="https://${GITHUB_REPOSITORY_OWNER}.github.io"
-          [ "${repo,,}" = "${GITHUB_REPOSITORY_OWNER,,}.github.io" ] || base="$base/$repo"
+          lower() { printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
+          [ "$(lower "$repo")" = "$(lower "$GITHUB_REPOSITORY_OWNER").github.io" ] || base="$base/$repo"
           live=""; curl -fsSL --max-time 20 -o "$RUNNER_TEMP/live-tip" "$base/tip.txt?run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" && live=$(head -c 200 "$RUNNER_TEMP/live-tip")
           if [ "${{ github.event_name }}" != "workflow_run" ] || [ "$live" != "${{ needs.build.outputs.key }}" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"

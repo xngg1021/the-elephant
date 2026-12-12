@@ -59,10 +59,18 @@ jobs:
             cp -a "${top}/." "$HOME/.wasmedge/"
           fi
           "$HOME/.wasmedge/bin/wasmedge" --version
+      - name: Check out the pinned Hermes host
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: NousResearch/hermes-agent
+          ref: a97930ecec60363a236a436391b7092df86aee40
+          path: host
+          persist-credentials: false
       - name: Run inline test suite
         env:
           KVNLOO_PLUGIN_CORE: ${{ github.workspace }}/hermes-memory-chain/memory-chain
-        run: python3 -m pytest proto conversions/54572-fuzzy-guard bot -q --no-header -p no:cacheprovider
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/host
+        run: python3 -I checks/full_suite.py
       - name: Test WASI comparator failure handling
         run: python3 -m unittest discover -s enforcement-evidence/kit/wasm -p test_xcheck.py -q
       - name: Run read-only verification instruments
@@ -149,9 +157,6 @@ jobs:
                   dst.write_bytes(src.read_bytes())
               elif name == "batch-state.json" and not dst.exists():
                   dst.write_text("{}\n", encoding="utf-8")
-          # Keep the restored input outside both bot/ trees; _ops_state/HEAD can
-          # move during the watch, and is not the base of the runner's edits.
-          pathlib.Path(".batch-state-base").write_bytes(pathlib.Path("bot/batch-state.json").read_bytes())
           receipts = pathlib.Path("_ops_state/bot/receipts")
           if receipts.is_dir():
               shutil.copytree(receipts, pathlib.Path("bot/receipts"), dirs_exist_ok=True)
@@ -195,9 +200,8 @@ jobs:
           src = pathlib.Path("bot")
           dst = pathlib.Path("_ops_state/bot")
           dst.mkdir(parents=True, exist_ok=True)
-          from operations import stage_batch_state
-          stage_batch_state(pathlib.Path("."), dst, required=True)
-          (dst / "state.json").write_bytes((src / "state.json").read_bytes())
+          for name in ("state.json", "batch-state.json"):
+              (dst / name).write_bytes((src / name).read_bytes())
           for sub in ("receipts", "outbox", "reports", "batches"):
               sub_src = src / sub
               if sub_src.exists():

@@ -29,14 +29,20 @@ currently powering a human-gated backlog-triage loop for `NousResearch/hermes-ag
 
 ## Gates
 
-- `tests.yml` — proto + conversions + bot offline tests on every push/PR.
-- `pin-check.yml` — `kernel/receipts.json` byte-pins vs `HEAD` on every push/PR.
+- `tests.yml` — full test suites on pull requests, pushes to `main` and manual runs.
+- `pin-check.yml` — `checks/pins/*.sha256` vs Git and checkout bytes on PRs and pushes to `main`.
+  Add `-  relative/path` to the owning sheet, run `sh kernel/run.sh` and review the diff.
+  Only listed files are refreshed. `python3 checks/pins.py` requires a clean, committed tree.
 - Human-gate commands on the batch/watch issues: `/packet <issue> approve|stack|hold`,
   `/approve <issue> [comment]`. Scheduled CI processes only repo-local packets; upstream
   approvals run separately on the rig, with durability limits documented in `bot/README.md`.
 
 ## Verify
 
+[Set up the pinned dependencies and run the complete suite](docs/recut/foundation.md).
+Each component includes its own guide in `docs/recut/`.
+
 ```bash
-python3 -m pytest proto conversions/54572-fuzzy-guard bot -q
+python -I checks/pins.py
+python -I checks/full_suite.py
 ```

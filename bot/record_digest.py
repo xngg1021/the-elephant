@@ -7,35 +7,33 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-sys.path.insert(0, str(ROOT))
-from kernel.exports import publish_pair
-
-
 def main() -> int:
     if len(sys.argv) != 3:
         print("usage: record_digest.py <digest.json> <receipts-dir>", file=sys.stderr)
         return 2
-    digest_path = Path(sys.argv[1]).resolve(strict=True)
+    digest_path = Path(sys.argv[1])
     receipts_dir = Path(sys.argv[2])
     receipts_dir.mkdir(parents=True, exist_ok=True)
-    raw = digest_path.read_bytes()
-    digest = json.loads(raw)
-    sha = hashlib.sha256(raw).hexdigest()
+    digest = json.loads(digest_path.read_text(encoding="utf-8"))
+    sha = hashlib.sha256(digest_path.read_bytes()).hexdigest()
     short = sha[:12]
     # Machine-path-free locator: the ledger stores repo-relative references,
     # never rig absolutes, so committed exports cannot leak host paths.
     digest_relative = digest_path.relative_to(ROOT).as_posix()
-    db = ROOT / "bot" / "ledger.db"
-    ark = os.environ.get("ARK", "academic-research-kernel")
+    ark = shlex.split(os.environ.get("ARK", shutil.which("academic-research-kernel") or "academic-research-kernel"))
+    db = str(Path(__file__).resolve().parent / "ledger.db")
 
     def run(*args: str) -> str:
-        out = subprocess.run([ark, "ledger", "--db", str(db), *args], capture_output=True, text=True, timeout=180)
+        out = subprocess.run([*ark, "ledger", "--db", db, *args], capture_output=True, text=True, timeout=180)
         if out.returncode != 0:
             raise RuntimeError(out.stderr.strip() or out.stdout.strip())
         return out.stdout
@@ -57,10 +55,18 @@ def main() -> int:
         "--title", f"Human review for backlog digest {short}",
         "--rationale", "Read-only upstream digest; no comments, labels, closes, or assignments were written.",
         "--status", "active", "--verdict", "positive")
-    bindings = publish_pair(run, receipts_dir, f"digest-{short}")
+    run("--action", "export-ceg", "--output", str(receipts_dir / f"digest-{short}-ceg.json"))
+    ceg = json.loads(run("--action", "validate-ceg"))
+    run("--action", "export-decisions", "--output", str(receipts_dir / f"digest-{short}-decisions.json"))
+    # Committed exports must never carry machine paths: neutralize the rig root.
+    for _f in (receipts_dir / f"digest-{short}-ceg.json", receipts_dir / f"digest-{short}-decisions.json"):
+        _t = _f.read_text(encoding="utf-8").replace("/root/workspace", "<workspace>")
+        _f.write_text(_t, encoding="utf-8")
+    decisions = json.loads(run("--action", "validate-decisions"))
 
     # The composition table lives on ops-state (run-record.md), not main:
     # this digest's integrity is its own artifact + kernel receipts, no prose.
+    fired = None
     run_record_sha = None
 
     instruments = digest.get("receipts", {})
@@ -73,12 +79,13 @@ def main() -> int:
         "mechanisms": {"fired": None, "required": 40,
                 "note": "composition table lives on ops-state; this card records digest + kernel integrity only"},
         "kernel": {
-            **bindings,
-            "ceg_valid": True,
-            "decisions_valid": True,
+            "ceg_valid": bool(ceg.get("valid")),
+            "decisions_valid": bool(decisions.get("valid")),
+            "decision_count": decisions.get("decision_count"),
+            "event_count": decisions.get("event_count"),
         },
         "instruments": digest.get("receipts", {}),
-        "human_gate": "repository issue; no upstream writes",
+        "human_gate": "private issue; no upstream writes",
     }
     card_path = receipts_dir / f"digest-{short}-card.json"
     card_path.write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -89,7 +96,7 @@ def main() -> int:
         (receipts_dir / "latest-batch-card.json").write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     else:
         (receipts_dir / "latest-card.json").write_text(json.dumps(card, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"recorded digest {short}; composition=not measured ceg={card['kernel']['ceg_valid']} decisions={card['kernel']['decisions_valid']}")
+    print(f"recorded digest {short}; card fired={fired}/40 ceg={card['kernel']['ceg_valid']} decisions={card['kernel']['decisions_valid']}")
     return 0 if card["kernel"]["ceg_valid"] and card["kernel"]["decisions_valid"] and not instruments_bad else 1
 
 
