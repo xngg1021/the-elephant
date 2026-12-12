@@ -1,0 +1,36 @@
+name: Ledger edition
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Verify the published edition and rebuild in a disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r requirements.txt
+          python -m pytest -q checks/test_edition.py
+          git fetch --no-tags origin refs/heads/ops-state
+          ref=$(python kernel/exports.py . --locate FETCH_HEAD)
+          ledger="$RUNNER_TEMP/ledger"
+          git worktree add --detach "$ledger" "$ref"
+          python kernel/exports.py "$ledger"
+          if git ls-files --error-unmatch bot/bundles.py >/dev/null 2>&1; then
+            python -m bot.bundles "$ledger/bot/receipts"
+          fi
+          python render_site.py --ledger "$ledger" --out "$RUNNER_TEMP/site"
+          test -s "$RUNNER_TEMP/site/index.html"
+          python kernel/exports.py "$ledger" --build-edition
+          (cd "$ledger/archive" && sha256sum -c ark-3.1.0-edition-1.sha256.txt)
