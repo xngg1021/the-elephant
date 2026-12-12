@@ -19,7 +19,7 @@ def suite(name):
     full = meta['cell'] in {'ubuntu-24.04-3.12', 'ubuntu-24.04-arm-3.12'}
     if name == 'ledger':
         checkout(root)
-        args += ['bot', 'kernel/test_check_40_8_map.py']
+        args += ['bot', 'kernel/test_check_40_8_map.py', '-c', '../native/ledger.ini', '--rootdir=.']
         count = 44
     else:
         require((root / 'kernel/ledger-ref.txt').read_text(encoding='utf-8').strip() == os.environ['LEDGER'], 'pin')
