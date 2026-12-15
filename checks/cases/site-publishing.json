@@ -1,0 +1,5 @@
+{
+  "finding": "P1-site-publication",
+  "source": "render_site.py",
+  "also": ["checks/expected.json"]
+}

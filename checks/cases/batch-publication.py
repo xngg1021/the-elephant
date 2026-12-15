@@ -1,0 +1,64 @@
+"""Observe batch recovery with a local GitHub double."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+
+def observe(tree, allow):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(tree / "bot"))
+    import batch_prep as batch
+
+    if Path(batch.__file__).resolve() != tree / "bot" / (batch.__name__ + ".py"):
+        raise RuntimeError("wrong source tree")
+    with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+        root = Path(tmp)
+        batch.ROOT = root
+        issues = []
+
+        def outside(cmd, **kwargs):
+            if cmd[0] == sys.executable and Path(cmd[1]).name == "record_digest.py":
+                return subprocess.CompletedProcess(cmd, 0)
+            if cmd[:2] != ["gh", "api"]:
+                raise RuntimeError("unexpected command")
+            if cmd[2] == "user":
+                result = {"login": "owner"}
+            elif "POST" not in cmd:
+                result = issues
+            else:
+                data = (json.loads(kwargs["input"]) if "input" in kwargs else
+                        dict(a.split("=", 1) for a in cmd if a.startswith(("title=", "body="))))
+                result = dict(data, number=len(issues) + 9, state="open", user={"login": "owner"},
+                              html_url="https://github.com/example/project/issues/9")
+                issues.append(result)
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(result), stderr="")
+
+        batch._run = outside
+        batch.fetch_issue = lambda n: dict(number=n, title="example", labels=[],
+                                           state="closed" if n == 3 else "open", author="tester")
+        with patch.object(subprocess, "run", outside):
+            # The second invocation uses a fresh workspace. A new set must
+            # create a new issue, an unchanged set must recover the original.
+            for i in range(2):
+                batch.STATE_PATH = root / str(i) / "state.json"
+                batch.now_utc = lambda: f"2026-12-0{i + 1}T00:00:00Z"
+                sys.argv = ["batch_prep", "--numbers", str(1 + i if allow else 1),
+                            *(["3"] if i == 0 else []), "--out", str(root / str(i) / "batches")]
+                if batch.main() != 0:
+                    raise RuntimeError("batch preparation failed")
+            recovered = json.loads(batch.STATE_PATH.read_bytes())["batches"]
+            return len(issues) == 1 + int(allow) and str(9 + int(allow)) in recovered
+
+
+if __name__ == "__main__":
+    repo, case, mode = sys.argv[1:]
+    if case != "batch-publication" or mode not in {"regression", "deny", "allow"}:
+        raise SystemExit("expected REPO batch-publication {regression,deny,allow}")
+    passed = observe(Path(repo).resolve(), mode == "allow")
+    print(json.dumps({"case": case, "mode": mode, "passed": passed}, sort_keys=True))
+    raise SystemExit(int(not passed))

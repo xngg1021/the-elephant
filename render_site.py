@@ -8,19 +8,24 @@ and the Pages upload artifact is the whitelisted `_site` directory.
 Markdown -> <name>.html. JSON / shell / text -> a preformatted <name>.html.
 Every link inside a rendered page is rewritten to another rendered page —
 never to raw markdown. Subdirectories get an index.html so folder links land
-on a rendered listing too. The ledger root's index.html is the hand-written
-hub (copied verbatim). No external assets, no network, no server.
+on a rendered listing too. A ledger must have an authored index.html. The
+published hub keeps authored sections separate from current build metadata.
+No external assets, no network, no server.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
+import json
 from pathlib import Path
 import posixpath
 import re
-import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.parse
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parent
@@ -31,12 +36,24 @@ SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".github",
 # bookkeeping are not site content.
 SKIP_FILES = {"bot/state.json", "bot/batch-state.json"}
 TEXT_EXTS = {".json", ".sh", ".txt"}
-HUB = "index.html"  # the one hand-written page passed through verbatim
+HUB = "index.html"
+MANIFEST = "site-manifest.json"
+SCORE = re.compile(r"(?<!\d)40\s*/\s*40(?!\d)")
+RESTRICTED = re.compile(r"\bprivate\b|word-gated|\banswer\.", re.I)
+ARCHIVE = ("<aside><strong>Historical record</strong> · This public copy describes the original "
+           "run or proposal. Its scores, access labels, and plans may be out of date. "
+           "See Home for the build revisions.</aside>")
 
 
 def skipped(rel: Path) -> bool:
     """Judge only ledger-relative parts: an absolute path containing '_ops_state' (the CI ledger root) must not skip everything."""
-    return any(part in SKIP_DIRS for part in rel.parts)
+    return any(part in SKIP_DIRS or part.startswith(".site-build-") or part.casefold().partition(".")[0] == "answer"
+               for part in rel.parts)
+
+
+def display_text(source: Path) -> str:
+    """Leave old receipts intact in Git. A rendered excerpt is never a new measurement."""
+    return SCORE.sub("[archived composition score]", source.read_text(encoding="utf-8", errors="replace"))
 
 CSS = """
 :root { color-scheme: light dark; --bg:#0b0d10; --card:#12161b; --fg:#e8edf2; --muted:#9aa7b4; --line:#232a32; --accent:#4a84fe; }
@@ -50,6 +67,8 @@ nav a { color:var(--muted); text-decoration:none; }
 nav a:hover { color:var(--accent); }
 main { max-width:860px; margin:0 auto; padding:30px 20px 80px; }
 article { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:26px 28px; }
+aside { border-left:3px solid var(--accent); padding:6px 14px; margin-bottom:20px; }
+dd { margin:0 0 12px; overflow-wrap:anywhere; }
 h1,h2,h3 { line-height:1.3; }
 h1 { font-size:1.6rem; border-bottom:1px solid var(--line); padding-bottom:.4em; }
 h2 { font-size:1.2rem; margin-top:1.6em; }
@@ -76,14 +95,15 @@ def nav_for(rel: Path) -> str:
     return "<nav>" + "".join([
         link("index.html", "Home"),
         link("NAVIGATION.html", "Map"),
-        link("ANSWER.html", "Answer"),
-        link("PLAN.html", "Plan"),
+        link("PLAN.html", "Archived plan"),
         link("run-record.html", "Run record"),
         link("kernel/receipts.json.html", "Receipts"),
     ]) + "</nav>"
 
 
 def page(title: str, body: str, rel: Path) -> str:
+    if rel.as_posix() != HUB:
+        body = ARCHIVE + body
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
             f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body>"
@@ -132,7 +152,7 @@ def safe_fragment(body: str) -> str:
 
 
 def render_markdown(path: Path, rel: Path, out: Path) -> None:
-    text = path.read_text(encoding="utf-8")
+    text = display_text(path)
     # No whole-doc pre-escape: sources are repo-trusted, and pre-escaping
     # double-escapes fenced code and breaks '>' blockquotes. Untrusted
     # upstream fields are escaped at the source (backlog_watch.render_markdown).
@@ -146,18 +166,59 @@ def render_markdown(path: Path, rel: Path, out: Path) -> None:
 
 
 def render_text(path: Path, rel: Path, out: Path) -> None:
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = display_text(path)
     body = f"<h1>{html.escape(path.name)}</h1><pre><code>{html.escape(text)}</code></pre>"
     target = out / Path(rel.as_posix() + ".html")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(page(path.name, body, rel), encoding="utf-8")
 
 
-def copy_static_html(path: Path, rel: Path, out: Path) -> None:
-    """Pre-rendered twins and the hand-written hub pass through verbatim."""
-    target = out / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(path.read_bytes())
+def published_sections(original: str) -> str:
+    """Keep the authored hub. Withhold restricted blocks and never copy its raw HTML."""
+    main = re.search(r"<main\b[^>]*>(.*?)</main\s*>", original, re.I | re.S)
+    body = main[1] if main else re.sub(r"<head\b[^>]*>.*?</head\s*>", "", original, flags=re.I | re.S)
+    # Older hubs mix private notes and public sections. Only project separable
+    # blocks. An ambiguous fragment falls back to the verified build links.
+    if RESTRICTED.search(body):
+        if not main:
+            return ""
+        try:
+            root = ET.fromstring("<main>" + body + "</main>")
+        except ET.ParseError:
+            return ""
+        for parent in reversed(list(root.iter())):
+            for child in list(parent):
+                if child.tag not in {"li", "p", "div", "aside", "footer"}:
+                    continue
+                if RESTRICTED.search(ET.tostring(child, encoding="unicode")):
+                    parent.remove(child)
+        body = ET.tostring(root, encoding="unicode", method="html")
+        if RESTRICTED.search(body):
+            return ""
+    return safe_fragment(rewrite_links(body))
+
+
+def render_hub(source: Path, out: Path, revisions: dict) -> None:
+    original = source.read_text(encoding="utf-8")
+    engine, ledger = revisions["engine_sha"], revisions["ledger_sha"]
+    if (not ledger and not (source.parent / "STRATEGY.md").exists()
+            and not RESTRICTED.search(original) and not SCORE.search(original)):
+        (out / HUB).write_bytes(source.read_bytes())
+        return
+    links = "".join(f'<li><a href="{path}">{label}</a></li>' for path, label in (
+        ("bot/reports/latest.html", "Latest recorded report"),
+        ("bot/outbox/latest.html", "Last recorded digest"),
+        ("bot/receipts/index.html", "Ledger receipts"),
+        ("verification/index.html", "Verification records"),
+    ) if (out / path).is_file())
+    heading = "Public build" if ledger else "Offline preview · revisions unverified"
+    body = (f"<aside><strong>{heading}</strong>"
+            f"<dl><dt>Engine revision</dt><dd><code>{engine or 'unavailable'}</code></dd>"
+            f"<dt>Ledger revision</dt><dd><code>{ledger or 'unavailable'}</code></dd></dl>"
+            f"<ul>{links}</ul></aside>")
+    if ledger:
+        body += ARCHIVE + published_sections(display_text(source))
+    (out / HUB).write_text(page("The Elephant", body, Path(HUB)), encoding="utf-8")
 
 
 def render_dir_indexes(ledger: Path, out: Path) -> int:
@@ -289,20 +350,141 @@ def neutralize_dead_links(out: Path) -> int:
     return changed
 
 
+def input_revisions(ledger: Path, engine_sha=None, ledger_sha=None) -> dict:
+    """Bind the engine and the worktree we actually read. A source-only preview claims neither."""
+    if engine_sha is None and ledger_sha is None and not (ledger / ".git").exists():
+        return {"engine_sha": None, "ledger_sha": None}
+
+    def revision(root, expected):
+        if not (root / ".git").exists():
+            raise ValueError("expected a Git checkout for each revision")
+        head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"]).decode().strip()
+        if not re.fullmatch("[0-9a-f]{40}", head) or expected is not None and head != expected:
+            raise ValueError(f"revision mismatch for {root.name}")
+        return head
+
+    engine = revision(ROOT, engine_sha)
+    ops = revision(ledger, ledger_sha)
+    if (engine_sha is None) != (ledger_sha is None):
+        raise ValueError("both revisions are required")
+    if subprocess.check_output(["git", "-C", str(ROOT), "show", f"{engine}:render_site.py"]) != Path(__file__).read_bytes():
+        raise ValueError("renderer differs from engine commit")
+    # Include ignored files: a generated, untracked report must not inherit the ledger's SHA.
+    expected = {}
+    rows = subprocess.check_output(["git", "-C", str(ledger), "ls-tree", "-rz", ops])
+    for row in rows.decode().split("\0")[:-1]:
+        info, name = row.split("\t", 1)
+        if not skipped(Path(name)):
+            expected[name] = info.split()[2]
+    actual = {}
+    for path in ledger.rglob("*"):
+        rel = path.relative_to(ledger)
+        if skipped(rel):
+            continue
+        if path.is_symlink():
+            raise ValueError(f"unexpected link in ledger: {rel}")
+        if path.is_file():
+            data = path.read_bytes()
+            actual[rel.as_posix()] = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    if expected != actual:
+        raise ValueError("ledger differs from its commit")
+    return {"engine_sha": engine, "ledger_sha": ops}
+
+
+def site_manifest(out: Path, revisions: dict) -> dict:
+    """Inspect final bytes after dead-link rewriting, including directory listings."""
+    pages = {}
+    for path in sorted(out.rglob("*")):
+        rel = path.relative_to(out)
+        if path.is_symlink():
+            raise ValueError(f"unexpected output link: {rel}")
+        if not path.is_file() or rel.as_posix() in {MANIFEST, "tip.txt"}:
+            continue
+        if skipped(rel) or path.suffix != ".html" or rel.as_posix().removesuffix(".html") in SKIP_FILES:
+            raise ValueError(f"unexpected artifact: {rel}")
+        data = path.read_bytes()
+        body = data.decode("utf-8")
+        if not body.strip() or SCORE.search(body):
+            raise ValueError(f"empty or unscoped page: {rel}")
+        if rel.as_posix() != HUB and ARCHIVE not in body:
+            raise ValueError(f"missing archive label: {rel}")
+        if rel.as_posix() == HUB and revisions["engine_sha"]:
+            if not all(f"<code>{sha}</code>" in body for sha in revisions.values()):
+                raise ValueError("hub revisions do not match inputs")
+        pages[rel.as_posix()] = hashlib.sha256(data).hexdigest()
+    if HUB not in pages:
+        raise ValueError("missing home page")
+    return {"version": 1, **revisions, "html_sha256": pages}
+
+
+def verify_site(out: Path, revisions: dict) -> None:
+    if not revisions["engine_sha"] and (out / "tip.txt").exists():
+        raise ValueError("offline preview has an unexpected tip")
+    if json.loads((out / MANIFEST).read_bytes()) != site_manifest(out, revisions):
+        raise ValueError("rendered HTML differs from manifest")
+    if revisions["engine_sha"]:
+        key = "site-{engine_sha}-{ledger_sha}".format(**revisions)
+        if (out / "tip.txt").read_bytes() != key.encode():
+            raise ValueError("site tip differs from input revisions")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Render the ops-state ledger into _site (sources untouched).")
     ap.add_argument("--ledger", type=Path, default=None, help="content root (default: repo root)")
     ap.add_argument("--out", type=Path, default=None, help="output root (default: <repo>/_site)")
+    ap.add_argument("--engine-sha", help="expected engine commit, paired with --ledger-sha")
+    ap.add_argument("--ledger-sha", help="expected ledger commit, paired with --engine-sha")
+    ap.add_argument("--verify-only", action="store_true", help="check an existing build without writing")
     args = ap.parse_args()
     ledger = (args.ledger or ROOT).resolve()
-    out = (args.out or (ROOT / "_site")).resolve()
-    if out.exists():
-        shutil.rmtree(out)
+    target = args.out or ROOT / "_site"
+    out = target.resolve()
+    # CI checks out the ledger under the engine. Only the engine's own
+    # generated directory may overlap a source checkout.
+    if (target.is_symlink() or ledger.is_relative_to(out) or ROOT.is_relative_to(out)
+            or (out.is_relative_to(ledger) and args.ledger is not None)
+            or (out.is_relative_to(ROOT) and out != ROOT / "_site")):
+        ap.error("choose a separate build directory")
+    revisions = input_revisions(ledger, args.engine_sha, args.ledger_sha)
+    if args.verify_only:
+        verify_site(out, revisions)
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = Path(tmp)/"site"
+            if build_site(ledger, fresh, revisions) or site_manifest(fresh, revisions) != site_manifest(out, revisions):
+                raise ValueError("artifact differs from a fresh render")
+        return 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".site-build-") as tmp:
+        fresh = Path(tmp) / "pages"
+        status = build_site(ledger, fresh, revisions)
+        if status:
+            return status
+        if revisions["ledger_sha"]:
+            input_revisions(ledger, **revisions)
+        # Only replace a verified prior build. A directory name proves nothing.
+        if out.exists() and any(out.iterdir()):
+            if not (out / MANIFEST).is_file():
+                ap.error("choose an empty output directory")
+            prior = json.loads((out / MANIFEST).read_bytes())
+            verify_site(out, {key: prior[key] for key in revisions})
+        previous = Path(tmp) / "previous"
+        if out.exists():
+            out.rename(previous)
+        try:
+            fresh.rename(out)
+        except OSError:
+            if previous.exists():
+                previous.rename(out)
+            raise
+    print(f"published local build in {out}")
+    return 0
+
+
+def build_site(ledger: Path, out: Path, revisions: dict) -> int:
     out.mkdir(parents=True, exist_ok=True)
     count = 0
     files = [p for p in sorted(ledger.rglob("*")) if p.is_file() and not skipped(p.relative_to(ledger)) and p.relative_to(ledger).as_posix() not in SKIP_FILES]
-    hub_copied = False
-    for path in sorted(files, key=lambda p: p.relative_to(ledger).as_posix() == HUB):  # the hand-written hub is written last, so an index.md can never replace it
+    for path in files:
         rel = path.relative_to(ledger)
         if path.suffix == ".md":
             render_markdown(path, rel, out)
@@ -310,18 +492,19 @@ def main() -> int:
         elif path.suffix in TEXT_EXTS:
             render_text(path, rel, out)
             count += 1
-        elif path.suffix.lower() == ".html" and rel.as_posix() == HUB:
-            # Standalone html is otherwise never published: a twin of a live source is re-rendered, and an
-            # orphan (any case, any suffix chain) is a stale or unreviewed page. Directory indexes are generated.
-            copy_static_html(path, rel, out)
-            hub_copied = True
-            count += 1
     count += render_dir_indexes(ledger, out)
-    neutralize_dead_links(out)
-    print(f"rendered {count} documents into {out} (ledger: {ledger})")
-    if not hub_copied:  # only the hand-written hub proves the URL root exists; generated indexes and index.md never do
-        print(f"error: nothing publishable (hand-written root {HUB} missing; {count} documents rendered); refusing to deploy a 404", file=sys.stderr)
+    if ledger / HUB not in files:
+        print(f"rendered {count} documents into {out} (ledger: {ledger})")
+        print(f"error: nothing publishable (hand-written root {HUB} missing)", file=sys.stderr)
         return 3
+    render_hub(ledger / HUB, out, revisions)
+    neutralize_dead_links(out)
+    manifest = site_manifest(out, revisions)
+    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if revisions["engine_sha"]:
+        (out / "tip.txt").write_bytes("site-{engine_sha}-{ledger_sha}".format(**revisions).encode())
+    verify_site(out, revisions)
+    print(f"rendered {len(manifest['html_sha256'])} documents into {out} (ledger: {ledger})")
     return 0
 
 

@@ -1,15 +1,4 @@
-"""Backlog watch: poll NousResearch/hermes-agent's event stream, diff, write a
-receipt-backed digest, and notify the human gate through a private GitHub issue.
-
-Read-only upstream. No comments, labels, closes, or assignments are written to
-NousResearch/hermes-agent. The only writes are to this private repo's issue
-tracker (the human inbox) and local state/receipts.
-
-Polling design: one conditional request to the repository events endpoint per
-run (ETag / If-None-Match; 304s are free), plus the two search queries. Item
-details are fetched only for items that actually moved. Webhooks would be the
-real-time answer, but they require an app installed on the upstream repo.
-"""
+"""Poll repository activity, prepare a digest and run explicitly approved commands."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +17,7 @@ import sys
 import time
 
 try:
-    from . import operations
+    from . import operations, watch_poll
     from .decisions import (
         PACKET_ACTIONS,
         PACKET_ACTION_TO_STATUS,
@@ -38,6 +27,7 @@ try:
     )
 except ImportError:
     import operations
+    import watch_poll
     from decisions import (
         PACKET_ACTIONS,
         PACKET_ACTION_TO_STATUS,
@@ -324,7 +314,7 @@ def render_markdown(digest: dict) -> str:
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_bytes((json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
     os.replace(tmp, path)
 
 
@@ -483,9 +473,18 @@ def _commit_ops_state(root: Path | None = None, *, state_path: Path | None = Non
             if relative.parent != Path("bot/receipts") or not relative.name.startswith("upstream-write-"):
                 raise ValueError("invalid approval receipt path")
             target = ops / relative
+            payload = approval_receipt.read_bytes()
+            candidate = json.loads(payload)
+            if candidate.get("attempt_id"):
+                existing = json.loads(target.read_bytes()) if target.exists() else {}
+                if candidate["status"] == "pending":
+                    if existing and existing.get("status") != "denied":
+                        raise RuntimeError("approval already reserved; reconcile before retrying")
+                elif existing.get("attempt_id") != candidate["attempt_id"] or existing.get("status") != "pending":
+                    raise RuntimeError("approval reservation changed; reconcile before retrying")
             target.parent.mkdir(parents=True, exist_ok=True)
             approval_mutated = True
-            target.write_bytes(approval_receipt.read_bytes())
+            target.write_bytes(payload)
             to_add = str(relative)
         else:
             load_committed_approval_ids(root / "bot" / "receipts", strict=True)
@@ -742,15 +741,6 @@ APPROVE_ACTIONS: frozenset[str] = frozenset({"comment"})
 _DISABLED_ENV_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
-_HTTP_403_RE = re.compile(r"\b403\b")
-_CREDENTIAL_ERROR_MARKERS = (
-    "resource not accessible by integration",
-    "not accessible by personal access token",
-    "must have push access",
-    "http 401",
-    "bad credentials",
-    "not found",
-)
 
 
 class UpstreamCredentialError(RuntimeError):
@@ -758,10 +748,9 @@ class UpstreamCredentialError(RuntimeError):
 
 
 def _is_upstream_credential_error(err: str) -> bool:
-    low = err.lower()
-    if _HTTP_403_RE.search(low):
-        return True
-    return any(marker in low for marker in _CREDENTIAL_ERROR_MARKERS)
+    # An issue number or a proxy error containing "not found" is not proof of denial.
+    statuses = set(re.findall(r"\bHTTP(?:/\d(?:\.\d)?)?\s+(\d{3})\b", err, re.I))
+    return len(statuses) == 1 and statuses <= {"401", "403", "404"}
 
 
 def _leg_b_enabled() -> tuple[bool, str]:
@@ -863,37 +852,36 @@ def _extract_approval_body(body: str) -> str:
     return "\n".join(kept).strip()
 
 
-def load_committed_approval_ids(receipts_dir: Path, *, strict: bool = False) -> set[int]:
-    """Derive durable consumed /approve comment IDs from committed receipts.
+def _approval_path(directory: Path, command: dict) -> Path:
+    suffix = f"-{command['command_index']}" if command["command_count"] > 1 else ""
+    return directory / f"upstream-write-{command['number']}-approval-{command['comment_id']}{suffix}.json"
 
-    Reads `approval_comment_id` from `upstream-write-*.json` (including both
-    `posted` and write-ahead `pending` receipts, but not definite denials),
-    warning on malformed files unless strict durable recovery is requested.
-    """
-    ids: set[int] = set()
-    if not receipts_dir.exists():
-        return ids
+
+def _approval_records(receipts_dir: Path, *, strict: bool):
     for path in sorted(receipts_dir.glob("upstream-write-*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("receipt is not an object")
             cid = data.get("approval_comment_id")
-            if not isinstance(cid, int) or isinstance(cid, bool):
+            if type(cid) is not int or cid <= 0:
                 raise ValueError("invalid approval comment ID")
             if data.get("status") not in ("pending", "posted", "denied"):
                 if strict:
                     raise ValueError("invalid approval receipt status")
                 print(f"[receipts] warning: unknown status in {path.name}; treating as consumed", file=sys.stderr)
         except (OSError, ValueError) as exc:
-            if strict:
+            if strict or re.fullmatch(r"upstream-write-\d+-approval-\d+(?:-\d+)?\.json", path.name):
                 raise RuntimeError(f"invalid local approval receipt: {path.name}") from exc
             print(f"[receipts] warning: ignoring malformed receipt {path.name}: {exc}", file=sys.stderr)
             continue
-        if data.get("status") == "denied":
-            continue
-        ids.add(cid)
-    return ids
+        yield path, data
+
+
+def load_committed_approval_ids(receipts_dir: Path, *, strict: bool = False) -> set[int]:
+    """Recover pending or posted single commands. A partial batch cannot veto a whole comment."""
+    return {row["approval_comment_id"] for _, row in _approval_records(receipts_dir, strict=strict)
+            if row.get("status") != "denied" and row.get("command_count", 1) == 1}
 
 
 def remote_approval_ids(root: Path) -> set[int]:
@@ -933,7 +921,7 @@ def remote_approval_ids(root: Path) -> set[int]:
             raise RuntimeError(f"invalid approval comment ID in committed receipt: {path}")
         if data.get("status") not in ("pending", "posted", "denied"):
             raise RuntimeError(f"invalid approval receipt status in committed receipt: {path}")
-        if data.get("status") != "denied":
+        if data.get("status") != "denied" and data.get("command_count", 1) == 1:
             ids.add(cid)
         receipts.append((root / path, contents, data))
     for path, contents, remote in receipts:
@@ -941,6 +929,8 @@ def remote_approval_ids(root: Path) -> set[int]:
             local = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
             if isinstance(local, dict) and local.get("approval_comment_id") != remote["approval_comment_id"]:
                 raise ValueError("local and remote approval IDs differ")
+            if isinstance(local, dict) and local.get("command_id") != remote.get("command_id"):
+                raise ValueError("local and remote approval commands differ")
             # Never replace local evidence of a possible write with a denial.
             local_status = local.get("status") if isinstance(local, dict) else None
             preserve_local = (local_status in ("pending", "posted") and remote["status"] == "denied") or (
@@ -983,43 +973,93 @@ def load_committed_packet_ids(batch_state_path: Path) -> set[int]:
     return ids
 
 
+def _approval_commands(issue_number: int, comment: dict) -> list[dict]:
+    """A block of adjacent command lines addresses the text immediately following it."""
+    raw = comment.get("body") or ""
+    lines = _classify_lines(raw)
+    starts = []
+    for i, (line, fenced, quoted) in enumerate(lines):
+        if not fenced and not quoted and (parsed := _parse_approve_line(line)):
+            starts.append((i, *parsed))
+    if not starts:
+        return []
+    cid = comment.get("id")
+    if type(cid) is not int or cid <= 0:
+        raise RuntimeError("invalid approval comment ID")
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    commands = []
+    end, message = len(lines), ""
+    for index in reversed(range(len(starts))):
+        start, number, action = starts[index]
+        # Preserve the historical single-command body including any preamble.
+        if len(starts) == 1:
+            message = _extract_approval_body(raw)
+        else:
+            segment = "\n".join(row[0] for row in lines[start + 1:end]).strip()
+            message = segment or message
+        source = f"{PRIVATE_REPO}:{issue_number}:{cid}:{index}:{UPSTREAM}:{number}:{action}"
+        commands.append(dict(number=number, action=action, comment_id=cid, comment_user=OWNER,
+                             command_index=index, command_count=len(starts), body=message,
+                             command_id=f"{source}:{digest}"))
+        end = start
+    return commands[::-1]
+
+
 def scan_approvals(
     issue_number: int,
     consumed: set[int] | None = None,
     receipts_dir: Path | None = None,
+    consumed_commands: set[str] | None = None,
 ) -> list[dict]:
-    """Scan the private human-gate issue for approval commands.
-
-    Command format (one per comment line; message body on subsequent lines):
-      /approve <upstream-issue-number> [comment]
-    Only comments by the repo owner count. Returns a list of
-    {number, action, comment_id, comment_user, body} dicts.
-    """
-    effective_consumed = set(consumed or ())
+    """Read only owner approvals. Resolve partial progress by source, ordinal and target."""
+    records = {}
     if receipts_dir is not None:
-        effective_consumed |= load_committed_approval_ids(receipts_dir)
-    comments = _comments_all(PRIVATE_REPO, issue_number)
+        for path, row in _approval_records(receipts_dir, strict=False):
+            records.setdefault(row["approval_comment_id"], []).append((path, row))
     approvals = []
-    for c in comments:
-        user = (c.get("user") or {}).get("login", "")
-        if user != OWNER:
+    seen = set()
+    if any(not isinstance(item, str) for item in (consumed_commands or ())):
+        raise RuntimeError("invalid cached approval command")
+    for c in _comments_all(PRIVATE_REPO, issue_number):
+        if (c.get("user") or {}).get("login") != OWNER:
             continue
-        if effective_consumed and c.get("id") in effective_consumed:
+        commands = _approval_commands(issue_number, c)
+        if not commands:
             continue
-        body = c.get("body") or ""
-        for line in _command_lines(body):
-            parsed = _parse_approve_line(line)
-            if parsed is None:
+        cid = c["id"]
+        if cid in seen:
+            raise RuntimeError(f"duplicate approval comment {cid}")
+        seen.add(cid)
+        prefix = f"{PRIVATE_REPO}:{issue_number}:{cid}:"
+        cached = {key for key in (consumed_commands or ()) if key.startswith(prefix)}
+        if cached - {cmd["command_id"] for cmd in commands}:
+            raise RuntimeError(f"approval command changed for comment {cid}; review required")
+        complete = set()
+        if consumed and cid in consumed:
+            if len(commands) != 1:
+                raise RuntimeError(f"ambiguous legacy approval commands for comment {cid}")
+            complete.add(0)
+        for path, row in records.get(cid, []):
+            index = row.get("command_index", 0)
+            if type(index) is not int or not 0 <= index < len(commands):
+                raise RuntimeError(f"invalid approval ordinal for comment {cid}")
+            cmd = commands[index]
+            if "command_id" in row:
+                if (row["command_id"] != cmd["command_id"] or row.get("command_count") != len(commands)
+                        or row.get("issue") != cmd["number"] or row.get("action") != cmd["action"]
+                        or row.get("upstream") != UPSTREAM or row.get("approved_by") != OWNER
+                        or _approval_path(path.parent, cmd) != path):
+                    raise RuntimeError(f"approval command changed for comment {cid}; review required")
+            elif (len(commands) != 1 or row.get("issue", cmd["number"]) != cmd["number"]
+                  or "command_index" in row or "command_count" in row):
+                raise RuntimeError(f"ambiguous legacy approval commands for comment {cid}")
+            if row.get("status") != "denied":
+                complete.add(index)
+        for command in commands:
+            if command["command_index"] in complete or command["command_id"] in cached:
                 continue
-            number, action = parsed
-            approvals.append({
-                "number": number,
-                "action": action,
-                "comment_id": c.get("id"),
-                "comment_user": user,
-                "body": body,
-            })
-    return approvals
+            approvals.append(command)
+    return sorted(approvals, key=lambda a: (a["comment_id"], a["command_index"]))
 
 
 def parse_packet_comments(comments: list[dict], owner: str = OWNER) -> list[dict]:
@@ -1100,8 +1140,87 @@ def scan_packets(batch_state_path: Path, consumed: set[int] | None = None) -> li
     return sorted(packets, key=lambda p: (p["comment_id"], p["command_index"], p["batch_issue"]))
 
 
+def _execute_approvals(state: dict, durable: bool) -> bool:
+    directory = ROOT / "bot" / "receipts"
+    consumed = set(state.get("consumed_approval_ids", []))
+    done = set(state.get("consumed_approval_commands", []))
+    try:
+        consumed |= load_committed_approval_ids(directory, strict=durable)
+        if durable:
+            consumed |= remote_approval_ids(ROOT)
+        if state.get("issue_number") is None:
+            return True
+        commands = scan_approvals(state["issue_number"], consumed, directory, done)
+    except RuntimeError as exc:
+        print(f"[approve] {exc}; not posting", file=sys.stderr)
+        return False
+    enabled, reason = _leg_b_enabled()
+    if commands and enabled and not durable:
+        print("[approve] warning: local receipts only; check the ledger before switching publishers", file=sys.stderr)
+    for cmd in commands:
+        number = cmd["number"]
+        if not enabled:
+            print(f"[approve #{number}] upstream write not permitted ({reason}); command stays pending for the rig")
+            continue
+        if not cmd["body"]:
+            print(f"[approve #{number}] no body after /approve; skipping")
+            continue
+        path = _approval_path(directory, cmd)
+        key = hashlib.sha256(cmd["command_id"].encode()).hexdigest()
+        body = f"{cmd['body']}\n\n<!-- elephant-approval:{key} -->"
+        # Different publishers must produce conflicting reservations, even in the same second.
+        record = dict(status="pending", upstream=UPSTREAM, issue=number, action=cmd["action"],
+                      approved_by=cmd["comment_user"], approval_comment_id=cmd["comment_id"],
+                      command_index=cmd["command_index"], command_count=cmd["command_count"],
+                      command_id=cmd["command_id"], attempt_id=os.urandom(16).hex(),
+                      started_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        write_json(path, record)
+        if durable and (not _commit_ops_state(approval_receipt=path) or json.loads(path.read_bytes()) != record):
+            print(f"[approve #{number}] pending receipt not confirmed durable; not posting", file=sys.stderr)
+            return False
+        try:
+            receipt = post_upstream_comment(number, body)
+        except UpstreamCredentialError as exc:
+            if durable:
+                write_json(path, dict(record, status="denied"))
+                if not _commit_ops_state(approval_receipt=path):
+                    print(f"[approve #{number}] denial receipt not confirmed durable", file=sys.stderr)
+                    return False
+            else:
+                path.unlink(missing_ok=True)
+            print(f"[approve #{number}] upstream write not permitted ({str(exc).splitlines()[0]}); "
+                  "remaining /approve commands stay pending for the rig")
+            break
+        write_json(path, dict(record, status="posted", comment_id=receipt["id"],
+                              url=receipt["url"], created_at=receipt["created_at"]))
+        if durable and not _commit_ops_state(approval_receipt=path):
+            print(f"[approve #{number}] posted receipt not confirmed durable; pending record requires review", file=sys.stderr)
+            return False
+        print(f"[approve #{number}] confirmed {receipt['url']}")
+        if cmd["command_count"] == 1:
+            consumed.add(cmd["comment_id"])
+        done.add(cmd["command_id"])
+    state["consumed_approval_ids"] = sorted(consumed)
+    if done:
+        state["consumed_approval_commands"] = sorted(done)
+    return True
+
+
 def post_upstream_comment(number: int, body: str) -> dict:
-    """Leg B: write upstream. Called ONLY after the human gate approves."""
+    """Leg B: reconcile a marked delivery before attempting an approved write."""
+    marker = re.search(r"<!-- elephant-approval:[a-f0-9]{64} -->\Z", body)
+    if marker:
+        author = gh_json(["user"]).get("login")
+        if not author:
+            raise RuntimeError("missing upstream publisher identity")
+        matches = [c for c in _comments_all(UPSTREAM, number)
+                   if (c.get("user") or {}).get("login") == author
+                   and marker.group() in (c.get("body") or "")]
+        if matches:
+            if len(matches) != 1 or matches[0]["body"] != body:
+                raise RuntimeError("ambiguous existing approval; review before retrying")
+            prior = matches[0]
+            return {"id": prior["id"], "url": prior["html_url"], "created_at": prior["created_at"]}
     out = subprocess.run(
         ["gh", "api", f"repos/{UPSTREAM}/issues/{number}/comments", "-X", "POST", "--input", "-"],
         input=json.dumps({"body": body}),
@@ -1119,6 +1238,8 @@ def post_upstream_comment(number: int, body: str) -> dict:
             raise UpstreamCredentialError(msg)
         raise RuntimeError(msg)
     comment = json.loads(out.stdout)
+    if marker and (comment.get("body") != body or (comment.get("user") or {}).get("login") != author):
+        raise RuntimeError("approval response does not match the authorized publication")
     return {"id": comment["id"], "url": comment["html_url"], "created_at": comment["created_at"]}
 
 
@@ -1127,6 +1248,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--baseline", action="store_true")
+    ap.add_argument("--runs", type=Path, help="optional local Actions run history for gap-triggered refresh")
     ap.add_argument("--verify", action="store_true")
     ap.add_argument(
         "--verify-only",
@@ -1207,7 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
             print("[ops-state] search cursor could not be persisted; next run restarts the search", file=sys.stderr)
         raise
     state.pop("search_cursors", None)  # finished cursors would rewrite state.json every poll
-    scope = set(TRACKED) | watch_numbers | search_nums
+    scope = watch_numbers | search_nums
     changes: list[dict] = []
 
     if args.dispatch_bench:
@@ -1223,7 +1345,8 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     seen = set(state.get("seen_event_ids", []))
     retention_gap = getattr(events, "retention_gap", False)
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    poll_time = datetime.datetime.now(datetime.timezone.utc)
+    today = poll_time.date()
     prior_poll_day = state.get("last_event_poll_day")
     try:
         days_since_poll = (today - datetime.date.fromisoformat(prior_poll_day)).days
@@ -1248,10 +1371,11 @@ def main(argv: list[str] | None = None) -> int:
         # upgrade time and force a full scope re-snapshot on a quiet repo).
         if status in (200, 304):
             retention_gap = True
-    if status in (200, 304) and not args.replay_events:
-        # Continuity is quantized to the UTC day so quiet repos do not churn
-        # state.json; replay runs are diagnostics and must not advance it.
+    scope.update(int(key) for key in previous_items)
+    reconcile = False
+    if not args.replay_events:
         state["last_event_poll_day"] = today.isoformat()
+        reconcile = retention_gap or watch_poll.snapshot_due(state.get("last_snapshot_at"), poll_time, args.runs)
     current_items = dict(previous_items)
     announced: set = set()
 
@@ -1279,47 +1403,23 @@ def main(argv: list[str] | None = None) -> int:
             # unchanged seen set must each announce (same marker alone would dedupe).
             changes.append({"type": "event_gap", "number": 0, "prior_seen": marker,
                             "since_poll": prior_poll_day})
-            for number in scope:
-                touched.setdefault(number, [])
         if state.get("issue_number") is None and not args.no_issue:
             state["issue_number"] = find_watch_issue()  # reconcile first: a created issue whose state commit was lost still holds the announced events
-        if touched and state.get("issue_number") is not None and not args.no_issue:
-            announced = posted_event_ids(state["issue_number"])
-            # Keep the issue even when all its events were announced: its snapshot must still be refreshed.
-            touched = {n: [i for i in infos if str(i["event_id"]) not in announced] for n, infos in touched.items()}
+        changes.extend(watch_poll.refresh(current_items, scope, touched, snapshot_issue, diff, reconcile))
 
-        # New search-scope items.
-        for number in sorted(scope):
-            key = str(number)
-            if key not in current_items:
-                current_items[key] = snapshot_issue(number)
-                changes.append({"type": "new", "number": number, "title": current_items[key]["title"], "state": current_items[key]["state"]})
+    # Retain all differences from the last committed snapshot through repeated retries.
+    fingerprints = sorted(change_fingerprint(c, current_items) for c in changes if c["type"] != "activity")
+    if changes and state.get("issue_number") is not None and not args.no_issue:
+        announced = posted_event_ids(state["issue_number"])
+        already = posted_change_fingerprints(state["issue_number"])
+        changes = [c for c in changes if (str(c["event_id"]) not in announced if c["type"] == "activity"
+                                          else change_fingerprint(c, current_items) not in already)]
 
-        # Items that moved: refresh their snapshot and diff.
-        for number, infos in sorted(touched.items()):  # replay must not depend on API ordering across issues either
-            infos.sort(key=lambda i: (len(str(i["event_id"])), str(i["event_id"])))  # replay must not depend on API ordering
-            key = str(number)
-            if key in current_items:
-                fresh = snapshot_issue(number)
-                before = {key: current_items[key]}
-                after = {key: fresh}
-                item_changes = diff(before, after)
-                changes.extend(item_changes)
-                # Events are kept alongside the snapshot diff: a label change must not hide a review on the same item.
-                changes.extend({"type": "activity", "number": number, **info} for info in infos)
-                current_items[key] = fresh
-            else:
-                current_items[key] = snapshot_issue(number)
-                changes.append({"type": "new", "number": number, "title": current_items[key]["title"], "state": current_items[key]["state"]})
-
-        if changes and state.get("issue_number") is not None and not args.no_issue:
-            already = posted_change_fingerprints(state["issue_number"])
-            # A failed state commit leaves the old snapshot: an already-announced transition would diff again.
-            changes = [c for c in changes if c.get("type") == "activity" or change_fingerprint(c, current_items) not in already]
-
-        # Search-scope items that left the rolling search are kept in state:
-        # rolling search results must not create new/left_scope churn. Only
-        # genuinely new items (created after the baseline) are added above.
+    if not args.replay_events and (baseline or reconcile):
+        # Persisted only with the completed snapshot. A failed read, failed
+        # publication or lost commit leaves the old checkpoint due for retry.
+        state["last_snapshot_at"] = poll_time.isoformat()
+        print(f"[reconcile] refreshed {len(scope)} watched items (events HTTP {status})")
 
     if (baseline or changes) and args.verify:
         receipts = verify()
@@ -1343,8 +1443,17 @@ def main(argv: list[str] | None = None) -> int:
     if baseline or changes:
         write_json(args.out / "latest.json", digest)
         if args.record:
+            # The card hashes exact bytes, including the trailing newline. Never bind it to a rolling file.
+            raw = (json.dumps(digest, indent=2, sort_keys=True) + "\n").encode()
+            frozen = args.out / f"digest-{hashlib.sha256(raw).hexdigest()}.json"
+            try:
+                with frozen.open("xb") as stream:
+                    stream.write(raw)
+            except FileExistsError:
+                if frozen.is_symlink() or frozen.read_bytes() != raw:
+                    raise RuntimeError("archived digest input differs")
             record = subprocess.run(
-                [sys.executable, str(ROOT / "bot" / "record_digest.py"), str(args.out / "latest.json"), str(ROOT / "bot" / "receipts")],
+                [sys.executable, str(ROOT / "bot" / "record_digest.py"), str(frozen), str(ROOT / "bot" / "receipts")],
                 capture_output=True, text=True, timeout=300,
             )
             if record.returncode == 1:
@@ -1360,8 +1469,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_issue:
             key = digest_dedupe_sha(digest, current_items)
             fresh_ids = {str(c["event_id"]) for c in changes if c.get("event_id") is not None}
-            event_ids = sorted(announced | fresh_ids, key=lambda i: (len(i), i))[-200:]  # cumulative, so replay order cannot resurrect an old event
-            fingerprints = sorted(change_fingerprint(c, current_items) for c in changes if c.get("type") != "activity")
+            event_ids = sorted(announced | fresh_ids, key=lambda i: (len(i), i))[-1000:]  # full ten-page window
             meta = f"\n\n{digest_marker(key)}\n" + (f"<!-- backlog-watch-changes:{','.join(fingerprints)} -->\n" if fingerprints else "") + (f"{events_marker(event_ids)}\n" if event_ids else "")
             marked = fit_for_github(body, report_path, len(meta)) + meta
             truncated = len(body) + len(meta) > _GITHUB_BODY_LIMIT
@@ -1387,99 +1495,21 @@ def main(argv: list[str] | None = None) -> int:
         print(body)
         print(f"\n[report written to {report_path}]")
 
-    # Leg B: execute human-approved upstream writes with write-ahead receipts.
-    # Durable mode also consults and updates ops-state before posting.
+    # Serialise local writers as well as reserving each command on the ledger.
     approval_failed = False
     if args.approve:
-        receipts_dir = ROOT / "bot" / "receipts"
+        lock = ROOT / "bot" / ".approval-in-progress"
         try:
-            consumed_approvals = (
-                set(state.get("consumed_approval_ids", []))
-                | load_committed_approval_ids(receipts_dir, strict=args.durable_ops_state)
-            )
-            if args.durable_ops_state:
-                consumed_approvals |= remote_approval_ids(ROOT)
-        except RuntimeError as exc:
-            print(f"[approve] {exc}; not posting", file=sys.stderr)
-            consumed_approvals = set()
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.open("x").close()
+        except FileExistsError:
+            print("[approve] concurrent or interrupted publisher; review before retrying", file=sys.stderr)
             approval_failed = True
-        if not approval_failed and state.get("issue_number") is not None:
-            pending_approvals = scan_approvals(
-                state["issue_number"], consumed_approvals, receipts_dir=receipts_dir
-            )
-            if pending_approvals:
-                leg_b_ok, leg_b_reason = _leg_b_enabled()
-                if not leg_b_ok:
-                    for a in pending_approvals:
-                        print(
-                            f"[approve #{a['number']}] upstream write not permitted "
-                            f"({leg_b_reason}); command stays pending for the rig"
-                        )
-                else:
-                    if not args.durable_ops_state:
-                        print("[approve] warning: write-ahead receipts are local only; a lost workspace can permit replay", file=sys.stderr)
-                    for a in pending_approvals:
-                        if a["comment_id"] in consumed_approvals:
-                            continue
-                        number = a["number"]
-                        action = a["action"]
-                        if action == "comment":
-                            body = _extract_approval_body(a["body"])
-                            if not body:
-                                print(f"[approve #{number}] no body after /approve; skipping")
-                                continue
-                            started_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                            receipt_path = receipts_dir / f"upstream-write-{number}-approval-{a['comment_id']}.json"
-                            receipt_data = {
-                                "status": "pending",
-                                "upstream": UPSTREAM,
-                                "issue": number,
-                                "action": action,
-                                "approved_by": a["comment_user"],
-                                "approval_comment_id": a["comment_id"],
-                                "started_at": started_at,
-                            }
-                            write_json(receipt_path, receipt_data)
-                            if args.durable_ops_state and not _commit_ops_state(approval_receipt=receipt_path):
-                                print(f"[approve #{number}] pending receipt not confirmed durable; not posting", file=sys.stderr)
-                                return 4
-                            try:
-                                receipt = post_upstream_comment(number, body)
-                            except UpstreamCredentialError as exc:
-                                if args.durable_ops_state:
-                                    write_json(receipt_path, dict(receipt_data, status="denied"))
-                                    if not _commit_ops_state(approval_receipt=receipt_path):
-                                        print(f"[approve #{number}] denial receipt not confirmed durable", file=sys.stderr)
-                                        return 4
-                                else:
-                                    receipt_path.unlink(missing_ok=True)
-                                first_line = str(exc).splitlines()[0]
-                                print(
-                                    f"[approve #{number}] upstream write not permitted ({first_line}); "
-                                    "remaining /approve commands stay pending for the rig"
-                                )
-                                break
-                            print(f"[approve #{number}] POSTED {receipt['url']}")
-                            write_json(receipt_path, {
-                                "status": "posted",
-                                "upstream": UPSTREAM,
-                                "issue": number,
-                                "action": action,
-                                "comment_id": receipt["id"],
-                                "url": receipt["url"],
-                                "created_at": receipt["created_at"],
-                                "started_at": started_at,
-                                "approved_by": a["comment_user"],
-                                "approval_comment_id": a["comment_id"],
-                            })
-                            if args.durable_ops_state and not _commit_ops_state(approval_receipt=receipt_path):
-                                print(f"[approve #{number}] posted receipt not confirmed durable; pending record requires review", file=sys.stderr)
-                                return 4
-                            consumed_approvals.add(a["comment_id"])
-                        else:
-                            print(f"[approve #{number}] action '{action}' not implemented; only 'comment' is supported")
-        if not approval_failed:
-            state["consumed_approval_ids"] = sorted(consumed_approvals)
+        else:
+            try:
+                approval_failed = not _execute_approvals(state, args.durable_ops_state)
+            finally:
+                lock.unlink(missing_ok=True)
 
     # /packet leg: repo-local batch gate (ZERO upstream write code path when
     # invoked via --packets; also runs under --approve for owner rig runs).
@@ -1536,7 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
         # A replay run discards the live events it just polled; persisting the fresh
         # ETag would pin past those unannounced events.
         state["etag"] = etag or state.get("etag")
-    state["seen_event_ids"] = sorted(seen)[-1000:]
+    state["seen_event_ids"] = sorted(seen, key=lambda i: (len(i), i))[-1000:]
     state["search_numbers"] = sorted(search_nums)
     if baseline or changes or not state.get("last_digest"):
         state["last_digest"] = digest_sha  # a no-change poll must not rewrite it (the timestamped hash churns state.json and redeploys the site)
@@ -1545,7 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
         return 4
     if args.durable_ops_state and (deferred_seen or truncated):
         candidate = dict(state)
-        candidate["seen_event_ids"] = sorted(seen | set(deferred_seen))[-1000:]
+        candidate["seen_event_ids"] = sorted(seen | set(deferred_seen), key=lambda i: (len(i), i))[-1000:]
         save_state(args.state, candidate)
         if not _commit_ops_state(state_path=args.state):
             save_state(args.state, state_before)  # revert whole: a kept snapshot/etag would make the retry a 304 and lose the events

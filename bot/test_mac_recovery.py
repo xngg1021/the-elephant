@@ -37,7 +37,9 @@ def fresh(origin, root):
 def test_accepted_post_failed_commit_then_cold_retry(tmp_path, monkeypatch, command):
     origin, seed = _ops_fixture(tmp_path)
     bw.write_json(seed / BATCH, {"batches": {"9": {"packets": [54572]}}})
-    bw.write_json(seed / "bot/state.json", {"issue_number": 1, "items": {"54572": {"number": 54572}},
+    item = {"number": 54572, "state": "open", "labels": [], "comments": 0, "updated_at": "2026-01-01T00:00:00Z"}
+    monkeypatch.setattr(bw, "snapshot_issue", lambda n: dict(item))
+    bw.write_json(seed / "bot/state.json", {"issue_number": 1, "items": {"54572": item},
                   "baseline_at": "2026-01-01", "watch_numbers": [54572], "last_digest": "seed"})
     assert bw._commit_ops_state(seed)
     comments = {1: _cmts((11, "c0wb0yp0tat0", "/approve 54572 comment\nreviewed")) if command == "approve" else [],

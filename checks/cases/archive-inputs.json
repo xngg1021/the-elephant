@@ -1,0 +1,5 @@
+{
+  "finding": "DSM-archive",
+  "source": "kernel/historical.sh",
+  "also": ["checks/expected.json"]
+}
