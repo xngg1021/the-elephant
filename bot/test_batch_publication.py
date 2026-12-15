@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -12,7 +13,7 @@ import batch_prep as batch
 
 
 @pytest.fixture
-def remote(tmp_path, monkeypatch):
+def github(tmp_path, monkeypatch):
     issues = []
     monkeypatch.setattr(batch, "ROOT", tmp_path)
     monkeypatch.setattr(batch, "STATE_PATH", tmp_path / "state.json")
@@ -34,11 +35,23 @@ def remote(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(result))
 
     monkeypatch.setattr(batch, "_run", run)
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0))
     return issues
 
 
+@pytest.fixture
+def remote(github, tmp_path, monkeypatch):
+    # Keep real ARK and a disposable checkout. Both exports are outside it.
+    root = tmp_path / "checkout"
+    for rel in ("bot/record_digest.py", "bot/bundles.py", "kernel/ark.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(batch.__file__).resolve().parents[1] / rel, root / rel)
+    monkeypatch.setattr(batch, "ROOT", root)
+    return github
+
+
 def test_cold_batch_retry_preserves_locator_and_checks_all_pages(remote, tmp_path, monkeypatch):
+    root = batch.ROOT
+    legacy = shutil.copytree(root, tmp_path / "legacy")
     remote.extend({"number": n} for n in range(1, 101))
     for code in (1, 3):
         with monkeypatch.context() as failed:
@@ -54,6 +67,16 @@ def test_cold_batch_retry_preserves_locator_and_checks_all_pages(remote, tmp_pat
     assert len(remote) == 101 and not batch.STATE_PATH.exists()
     original = remote[-1]
     remote[0] = dict(original, number=1, user={"login": "other"})
+    # A genuine older card can bind the same bytes to a disposable export.
+    old = shutil.copytree(tmp_path / "batches", legacy / "custom")
+    subprocess.run([sys.executable, str(legacy / "bot/record_digest.py"),
+                    str(next(old.glob("digest-*.json"))), str(legacy / "bot/receipts")], check=True)
+    old.rename(legacy / "moved")
+    with monkeypatch.context() as retry:
+        retry.setattr(batch, "ROOT", legacy)
+        with pytest.raises(RuntimeError, match="batch locator"):
+            batch.main()
+    assert len(remote) == 101 and not batch.STATE_PATH.exists()
     monkeypatch.setattr(batch, "now_utc", lambda: "2026-12-02T00:00:00Z")
     monkeypatch.setattr(sys, "argv", ["batch_prep", "--numbers", "1", "2", "1", "--out", str(tmp_path / "fresh")])
     assert batch.main() == 0
@@ -66,6 +89,22 @@ def test_cold_batch_retry_preserves_locator_and_checks_all_pages(remote, tmp_pat
         "packets": [1, 2], "marker": batch.batch_marker([1, 2]),
         "body_sha256": hashlib.sha256(original["body"].encode()).hexdigest()}
     assert (tmp_path / "fresh/batch-20261201T000000Z.md").read_bytes() == (tmp_path / "batches/latest.md").read_bytes()
+    locator = "bot/batches/batch-20261201T000000Z.md"
+    assert f"`{locator}`" in original["body"]
+    assert (root / locator).read_bytes() == (tmp_path / "fresh/latest.md").read_bytes()
+    assert (root / "bot/batches" / archived.name).read_bytes() == archived.read_bytes()
+    receipts = root / "bot/receipts"
+    graph, = receipts.glob("*/*-ceg.json")
+    anchor, = json.loads(graph.read_bytes())["evidence_anchors"]
+    assert anchor["locator"] == f"bot/batches/{archived.name}"
+    assert (receipts / "latest-batch-card.json").is_file()
+    assert not (receipts / "latest-card.json").exists()
+    assert batch.main() == 0
+    prior_state = batch.STATE_PATH.read_bytes()
+    (root / "bot/batches" / archived.name).rename(root / "moved.json")
+    with pytest.raises(RuntimeError, match="batch archive"):
+        batch.main()
+    assert len(remote) == 101 and batch.STATE_PATH.read_bytes() == prior_state
 
 
 @pytest.mark.parametrize("change", ["duplicate", "edited", "closed", "wrong-author", "missing", "cold-author", "local-edit"])

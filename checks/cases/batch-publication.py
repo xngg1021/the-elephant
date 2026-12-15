@@ -52,6 +52,27 @@ def observe(tree, allow):
                 if batch.main() != 0:
                     raise RuntimeError("batch preparation failed")
             recovered = json.loads(batch.STATE_PATH.read_bytes())["batches"]
+            if not allow:
+                locator = "bot/batches/batch-20261201T000000Z.md"
+                if (f"`{locator}`" not in issues[0]["body"] or not (root / locator).is_file()
+                        or (root / locator).read_bytes() != (root / "1/batches/latest.md").read_bytes()):
+                    return False
+                # Either file can survive a stopped write. A conflicting retry
+                # must leave the missing companion available to the original.
+                batch.now_utc = lambda: "2026-12-01T00:00:00Z"
+                sys.argv = ["batch_prep", "--numbers", "2", "--no-issue", "--out", str(root / "bot/batches")]
+                for ext in (".json", ".md"):
+                    missing = (root / locator).with_suffix(ext)
+                    original = missing.read_bytes()
+                    missing.unlink()
+                    try:
+                        batch.main()
+                    except RuntimeError as exc:
+                        if "conflicting batch input" not in str(exc) or missing.exists():
+                            return False
+                    else:
+                        return False
+                    missing.write_bytes(original)
             return len(issues) == 1 + int(allow) and str(9 + int(allow)) in recovered
 
 

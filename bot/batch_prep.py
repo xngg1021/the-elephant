@@ -40,7 +40,7 @@ UPSTREAM = "NousResearch/hermes-agent"
 PRIVATE_REPO = os.environ.get("GITHUB_REPOSITORY") or os.environ.get("ELEPHANT_REPOSITORY") or "c0wb0yp0tat0/the-elephant"
 OWNER = PRIVATE_REPO.partition("/")[0]
 ROOT = Path(__file__).resolve().parents[1]
-BATCHES_DIR = ROOT / "bot" / "batches"
+BATCHES_DIR = Path("bot/batches")
 STATE_PATH = ROOT / "bot" / "batch-state.json"
 
 # Area heuristics: label/area -> likely fix shape. Honest guesses, not verdicts.
@@ -267,7 +267,7 @@ def batch_marker(numbers: list[int]) -> str:
 
 def batch_payload(packets: list[dict], generated_at: str, marker: str) -> dict:
     stamp = generated_at.replace(":", "").replace("-", "")
-    body = render_issue_body(packets, generated_at, f"bot/batches/batch-{stamp}.md")
+    body = render_issue_body(packets, generated_at, (BATCHES_DIR / f"batch-{stamp}.md").as_posix())
     return {"title": f"Conversion batch — {generated_at[:10]}", "body": f"{body}\n\n{marker}", "assignees": [OWNER]}
 
 
@@ -377,12 +377,85 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_PATH)
 
 
+def archive_inputs(files: dict[Path, bytes]) -> None:
+    # A previous attempt may have written either half of the dated pair.
+    def check(path, data):
+        if path.is_symlink() or path.read_bytes() != data:
+            raise RuntimeError(f"conflicting batch input: {path.name}")
+
+    for path, data in files.items():
+        if path.exists() or path.is_symlink():
+            check(path, data)
+    for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("xb") as stream:
+                stream.write(data)
+        except FileExistsError:
+            check(path, data)
+
+
+def card_path(sha):
+    return ROOT / "bot/receipts" / f"digest-{sha[:12]}-card.json"
+
+
+def verify_record(archive, input_sha, batch_json):
+    card = card_path(input_sha)
+    receipts = card.parent
+    artifact = f"digest-{input_sha[:12]}"
+    if not card.is_file():
+        raise RuntimeError("missing batch card; reconcile before retrying")
+    saved = json.loads(card.read_bytes())
+    kernel = saved["kernel"]
+    if (saved["digest_sha256"] != input_sha or not kernel.get("directory")
+            or kernel.get("ceg_valid") is not True or kernel.get("decisions_valid") is not True
+            or saved["instruments"] != batch_json["receipts"]):
+        raise RuntimeError("batch card does not match the original input")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from bot.bundles import verify_bundles
+        verify_bundles(receipts)
+    finally:
+        sys.path.pop(0)
+    # An older receipt may still point into a disposable --out directory.
+    graph = receipts / kernel["directory"] / f"{artifact}-ceg.json"
+    anchors = json.loads(graph.read_bytes())["evidence_anchors"]
+    paths = [a.get("locator") for a in anchors if a.get("metadata", {}).get("artifact_id") == artifact]
+    if paths != [archive.relative_to(ROOT).as_posix()]:
+        raise RuntimeError(f"{artifact}: reconcile the archived batch locator before retrying")
+
+
+def verify_indexed(canonical, saved):
+    # Reuse the recorded bytes, never a reconstruction from today's issues.
+    sha = saved.get("digest_sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise RuntimeError("missing batch archive digest")
+    archive = canonical / f"digest-{sha}.json"
+    if archive.is_symlink() or not archive.is_file() or hashlib.sha256(raw := archive.read_bytes()).hexdigest() != sha:
+        raise RuntimeError("missing or changed batch archive")
+    doc = json.loads(raw)
+    if doc.get("publication") != {k: saved[k] for k in ("marker", "body_sha256", "packets")}:
+        raise RuntimeError("batch archive does not match the published issue")
+    stamp = saved["created_at"].replace(":", "").replace("-", "")
+    pair = {"json": raw, "md": render_batch(doc["changes"], saved["created_at"]).encode()}
+    for suffix, data in pair.items():
+        path = canonical / f"batch-{stamp}.{suffix}"
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+            raise RuntimeError(f"missing or changed batch archive: {path.name}")
+    verify_record(archive, sha, doc)
+
+
 def main() -> int:
+    canonical = ROOT / BATCHES_DIR
+    receipts = ROOT / "bot/receipts"
     ap = argparse.ArgumentParser()
     ap.add_argument("--numbers", type=int, nargs="*", help="explicit issue numbers (else: tracked + open search scope)")
-    ap.add_argument("--out", type=Path, default=BATCHES_DIR)
+    ap.add_argument("--out", type=Path, default=canonical,
+                    help="export directory; ARK inputs and review files stay under bot/batches")
     ap.add_argument("--no-issue", action="store_true", help="write the batch file only, no private-issue comment")
     args = ap.parse_args()
+    if canonical.resolve() != ROOT.resolve() / BATCHES_DIR:
+        raise RuntimeError("batch archive directory redirects elsewhere")
 
     state = load_state()
     state.setdefault("processed", {})  # A fresh ledger restore writes {}.
@@ -436,6 +509,7 @@ def main() -> int:
             saved = state.get("batches", {}).get(str(reuse))
             if saved:
                 if "marker" in saved:
+                    verify_indexed(canonical, saved)
                     publication_state.record(ROOT, saved["marker"], author, saved["body_sha256"], str(reuse))
                 if any(meta["packets"] != prior_index[no] for no, meta in state["batches"].items()):
                     save_state(state)
@@ -447,7 +521,6 @@ def main() -> int:
             publication_state.record(ROOT, marker, author, digest, str(reuse))
     state["processed"].update(prepared)
     body = render_batch(packets, generated_at)
-    args.out.mkdir(parents=True, exist_ok=True)
     stamp = generated_at.replace(":", "").replace("-", "")
     batch_json = {"generated_at": generated_at, "item_count": len(packets),
                   "changes": packets, "receipts": {}}
@@ -455,34 +528,17 @@ def main() -> int:
         batch_json["publication"] = {"body_sha256": digest, "marker": marker, "packets": numbers}
     raw = (json.dumps(batch_json, indent=2, sort_keys=True) + "\n").encode()
     input_sha = hashlib.sha256(raw).hexdigest()
-    archive = args.out / f"digest-{input_sha}.json"
+    # --out is a copy. The Issue and the ARK record use only repository paths.
+    archive = canonical / f"digest-{input_sha}.json"
     batch_path = args.out / f"batch-{stamp}.md"
-    for target, data in ((archive, raw), (args.out / f"batch-{stamp}.json", raw),
-                         (batch_path, body.encode())):
-        try:
-            with target.open("xb") as stream:
-                stream.write(data)
-        except FileExistsError:
-            if target.is_symlink() or target.read_bytes() != data:
-                raise RuntimeError(f"conflicting batch input: {target.name}")
+    files = {archive: raw, args.out / archive.name: raw}
+    for folder in ([args.out] if args.no_issue else [canonical, args.out]):
+        files[folder / f"batch-{stamp}.json"] = raw
+        files[folder / batch_path.name] = body.encode()
+    archive_inputs(files)
 
-    receipts = ROOT / "bot" / "receipts"
-    card = receipts / f"digest-{input_sha[:12]}-card.json"
-    if card.exists():
-        # A confirmed POST can outlive the local state commit. Re-registering the
-        # same ARK decision would fail with a duplicate ID.
-        saved = json.loads(card.read_bytes())
-        kernel = saved["kernel"]
-        if (saved["digest_sha256"] != input_sha or not kernel.get("directory")
-                or kernel.get("ceg_valid") is not True or kernel.get("decisions_valid") is not True
-                or saved["instruments"] != batch_json["receipts"]):
-            raise RuntimeError("batch card does not match the original input")
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        try:
-            from bot.bundles import verify_bundles
-            verify_bundles(receipts)
-        finally:
-            sys.path.pop(0)
+    if card_path(input_sha).exists():
+        verify_record(archive, input_sha, batch_json)
     else:
         result = subprocess.run([sys.executable, str(ROOT / "bot" / "record_digest.py"),
                                  str(archive), str(receipts)], timeout=300)
