@@ -1,0 +1,45 @@
+{
+  "protocol": "claim-evidence-graph-1.0",
+  "graph_id": "ceg-f89cbf409e5e3ffd",
+  "graph_digest": "f89cbf409e5e3ffdc41d9cb63826c862b1eb05738602cdd1530fc1ddedfe4e3c",
+  "claims": [
+    {
+      "id": "Da78f7a46609f",
+      "text": "Backlog digest a78f7a46609f requires human review before any upstream action.",
+      "normalized_text": "Backlog digest a78f7a46609f requires human review before any upstream action.",
+      "claim_type": "generic_claim",
+      "claim_digest": "0da5161c9f191af98b941960468720f3af36fa52016d8d5124fb428e885e8240",
+      "metadata": {
+        "claim_type": "decision",
+        "status": "supported"
+      }
+    }
+  ],
+  "evidence_anchors": [
+    {
+      "id": "ev-b5f25ab98284bccd1af8",
+      "anchor_type": "evidence_receipt",
+      "locator": "/home/runner/work/the-elephant/the-elephant/bot/outbox/latest.json",
+      "metadata": {
+        "artifact_id": "digest-a78f7a46609f",
+        "artifact_provenance_tier": "external_unverified",
+        "verification_scope": "external_assertion_unscoped"
+      }
+    }
+  ],
+  "support_edges": [
+    {
+      "evidence_id": "ev-b5f25ab98284bccd1af8",
+      "claim_id": "Da78f7a46609f",
+      "support_status": "supported",
+      "metadata": {
+        "artifact_provenance_tier": "external_unverified",
+        "edge_provenance_tier": "caller_asserted_binding",
+        "bound_at_ingest": false,
+        "verification_scope": "external_assertion_unscoped"
+      }
+    }
+  ],
+  "claim_relations": [],
+  "uncertainties": []
+}

@@ -1,0 +1,109 @@
+{
+  "protocol": "claim-evidence-graph-1.0",
+  "graph_id": "ceg-aea91235512b8735",
+  "graph_digest": "aea91235512b8735c1cb2c7dc9834509d760289b77d53e5d46eb91bf43594f61",
+  "claims": [
+    {
+      "id": "c1",
+      "text": "The wrong-region patch bug exists and is fixed by a content-similarity floor",
+      "normalized_text": "The wrong-region patch bug exists and is fixed by a content-similarity floor",
+      "claim_type": "generic_claim",
+      "claim_digest": "44d8df167738f783db1dc9a444a14575371c761c7867175fc814b22908555bb7",
+      "metadata": {
+        "claim_type": "fact",
+        "status": "supported"
+      }
+    },
+    {
+      "id": "c2",
+      "text": "The fix is extracted as a pure-stdlib core with a thin adapter, per the Q2 workflow",
+      "normalized_text": "The fix is extracted as a pure-stdlib core with a thin adapter, per the Q2 workflow",
+      "claim_type": "generic_claim",
+      "claim_digest": "5c78640da8b6591bc7aab3247d1614c498a637c1075af57ec965430164944f26",
+      "metadata": {
+        "claim_type": "fact",
+        "status": "supported"
+      }
+    },
+    {
+      "id": "c3",
+      "text": "The conversion passes 6/6 cold tests including the exact issue reproduction",
+      "normalized_text": "The conversion passes 6/6 cold tests including the exact issue reproduction",
+      "claim_type": "generic_claim",
+      "claim_digest": "ba230f7f564127933119f794c6ff220fdc6665281edeb4d390df7223f3171c47",
+      "metadata": {
+        "claim_type": "fact",
+        "status": "supported"
+      }
+    }
+  ],
+  "evidence_anchors": [
+    {
+      "id": "ev-e9fda95457cdb4a06484",
+      "anchor_type": "evidence_receipt",
+      "locator": "<workspace>/repos/the-elephant/conversions/54572-fuzzy-guard/fuzzy_guard_core.py",
+      "metadata": {
+        "artifact_id": "issue-54572",
+        "artifact_provenance_tier": "external_unverified",
+        "verification_scope": "bibliographic_or_evidence_receipt_unverified"
+      }
+    },
+    {
+      "id": "ev-69535db0356c5a0d5503",
+      "anchor_type": "evidence_receipt",
+      "locator": "<workspace>/repos/the-elephant/conversions/54572-fuzzy-guard/fuzzy_guard_core.py",
+      "metadata": {
+        "artifact_id": "pr-54575",
+        "artifact_provenance_tier": "external_unverified",
+        "verification_scope": "bibliographic_or_evidence_receipt_unverified"
+      }
+    },
+    {
+      "id": "ev-806b94ffa7c58f752b8b",
+      "anchor_type": "evidence_receipt",
+      "locator": "<workspace>/repos/the-elephant/conversions/54572-fuzzy-guard/test_fuzzy_guard.py",
+      "metadata": {
+        "artifact_id": "conv-54572",
+        "artifact_provenance_tier": "external_unverified",
+        "verification_scope": "external_assertion_unscoped"
+      }
+    }
+  ],
+  "support_edges": [
+    {
+      "evidence_id": "ev-e9fda95457cdb4a06484",
+      "claim_id": "c1",
+      "support_status": "supported",
+      "metadata": {
+        "artifact_provenance_tier": "external_unverified",
+        "edge_provenance_tier": "caller_asserted_binding",
+        "bound_at_ingest": false,
+        "verification_scope": "bibliographic_or_evidence_receipt_unverified"
+      }
+    },
+    {
+      "evidence_id": "ev-69535db0356c5a0d5503",
+      "claim_id": "c2",
+      "support_status": "supported",
+      "metadata": {
+        "artifact_provenance_tier": "external_unverified",
+        "edge_provenance_tier": "caller_asserted_binding",
+        "bound_at_ingest": false,
+        "verification_scope": "bibliographic_or_evidence_receipt_unverified"
+      }
+    },
+    {
+      "evidence_id": "ev-806b94ffa7c58f752b8b",
+      "claim_id": "c3",
+      "support_status": "supported",
+      "metadata": {
+        "artifact_provenance_tier": "external_unverified",
+        "edge_provenance_tier": "caller_asserted_binding",
+        "bound_at_ingest": false,
+        "verification_scope": "external_assertion_unscoped"
+      }
+    }
+  ],
+  "claim_relations": [],
+  "uncertainties": []
+}

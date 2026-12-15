@@ -1,0 +1,55 @@
+{
+  "protocol": "decision-ledger-1.0",
+  "ledger_id": "dl-4cdc4024614bf2e4",
+  "ledger_digest": "4cdc4024614bf2e47c1804fd985c6cae2290f5f153911f95e02631bc602b78f3",
+  "verification_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "verification_manifest": {},
+  "decisions": [
+    {
+      "id": "d1",
+      "title": "Convert issue 54572 into a standalone plugin",
+      "normalized_title": "Convert issue 54572 into a standalone plugin",
+      "decision_type": "explore",
+      "entry_kind": "decision",
+      "decision_action": "explore",
+      "decision_digest": "80357fedfc9bc55f6c2032a5333a4f3b93102ea7c32e63a809ad26a1f4972543",
+      "metadata": {
+        "rationale": "The fix exists (PR 54575) but is closed-unmerged; the Q2 workflow converts it so users get relief without upstream",
+        "initial_verdict": "positive",
+        "verdict": "positive"
+      }
+    },
+    {
+      "id": "d2",
+      "title": "Credit the issue author and the PR author",
+      "normalized_title": "Credit the issue author and the PR author",
+      "decision_type": "explore",
+      "entry_kind": "decision",
+      "decision_action": "explore",
+      "decision_digest": "ca24f56130a4cb9f22272d98b1b6d6ead80105b20edee7e73d6513f61fc24fb5",
+      "metadata": {
+        "rationale": "No-credit invariant: the conversion names MaxFreedomPollard (issue) and the PR author (fix)",
+        "initial_verdict": "positive",
+        "verdict": "positive"
+      }
+    }
+  ],
+  "bases": [],
+  "forks": [],
+  "state_events": [
+    {
+      "event_id": "evt-146862db7252d7a2c264bf0c00aa6253",
+      "decision_id": "d1",
+      "to_state": "active",
+      "sequence": 1
+    },
+    {
+      "event_id": "evt-4347a6487bddd6e83aa338b02a9294a2",
+      "decision_id": "d2",
+      "to_state": "active",
+      "sequence": 2
+    }
+  ],
+  "corrections": [],
+  "uncertainties": []
+}
