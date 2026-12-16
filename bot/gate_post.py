@@ -2,9 +2,9 @@
 """gate_post — the pre-post gate for hand-commented public posts.
 
 Every public post from this rig runs through the machine BEFORE it lands:
-1. 40/8 trio measurement on the exact comment text, including the marker when posting
-2. ARK kernel record (artifact -> claim -> decision -> exports -> validations)
-3. only then, if --post is given, recover or post the comment and record its URL
+1. Measure the exact posted bytes. Report LP on the reply alone and retain both results.
+2. A draft ends here. Only --post authorizes recording the measurement and posting.
+3. Recover or post the comment. The GitHub permalink receipt proves delivery.
 
 Never "chance" the check for intent: the measurement prints as-is; a short
 note measures as a short note. The record binds the post to its numbers.
@@ -30,6 +30,7 @@ import operations
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from bot.bundles import publish_pair
+from bot import publication_state
 
 ARK = os.environ.get("ARK", "academic-research-kernel")
 CHECKERS = ["40-8-reply-check.py", "40-8-reply-strict.py", "lp-loop-check.py"]
@@ -58,9 +59,10 @@ def measure(comment_path: Path, ops_ref: str, process_map: Path) -> tuple[dict, 
                                    capture_output=True, text=True, env=env, timeout=120)
         if validator.returncode != 0:
             raise RuntimeError(f"map validation failed: {(validator.stderr or validator.stdout).strip()[:300]}")
-        out = {}
-        for name in CHECKERS:
-            r = subprocess.run([sys.executable, str(directory / name)], capture_output=True, env=env, timeout=120)
+
+        def check(name, reply):
+            r = subprocess.run([sys.executable, str(directory / name)], capture_output=True,
+                               env=dict(env, ELEPHANT_REPLY=str(reply)), timeout=120)
             stdout = r.stdout.decode("utf-8")
             stderr = r.stderr.decode("utf-8")
             expected = 14 if name == "lp-loop-check.py" else 40
@@ -68,10 +70,31 @@ def measure(comment_path: Path, ops_ref: str, process_map: Path) -> tuple[dict, 
             if (r.returncode not in (0, 1) or not match or int(match[2]) != expected
                     or int(match[1]) > expected or (r.returncode == 0) != (int(match[1]) == expected)):
                 raise RuntimeError(f"{name}: invalid measurement (exit {r.returncode}): {(stderr or stdout).strip()[:300]}")
-            lines = (stdout or stderr).strip().splitlines()
-            out[name] = {"exit": r.returncode, "signal": lines[-1] if lines else "",
-                         "stdout_sha256": hashlib.sha256(r.stdout).hexdigest()}
-    return out, {"ops_commit": commit, "inputs": inputs}
+            return {"exit": r.returncode, "score": int(match[1]), "total": expected,
+                    "signal": stdout[match.start():].splitlines()[0],
+                    "stdout_sha256": hashlib.sha256(r.stdout).hexdigest()}
+
+        out = {name: check(name, comment_path) for name in CHECKERS}
+        # Some ledger revisions score the process map together with the reply.
+        # A count alone cannot reveal which edges overlap. Preserve both runs.
+        lp = "lp-loop-check.py"
+        empty = directory / "empty.md"
+        empty.write_bytes(b"")
+        control = check(lp, empty)
+        provenance = {"ops_commit": commit, "inputs": inputs, "lp_empty_reply": control}
+        # The published LP checker counts "elephant" in our delivery marker as Think Big.
+        body = comment_path.read_bytes()
+        marker = re.search(rb"\n\n<!-- elephant-publication:[a-f0-9]{64} -->\Z", body)
+        if marker:
+            reply = directory / "reply.md"
+            reply.write_bytes(body[:marker.start()])
+            provenance["lp_marked_reply"] = out[lp]
+            out[lp] = check(lp, reply)
+        if control["score"]:
+            raw = out[lp]
+            out[lp] = {"exit": raw["exit"], "score": None, "total": raw["total"], "raw": raw,
+                       "signal": f"reply score unavailable (empty reply scored {control['score']}/{control['total']})"}
+    return out, provenance
 
 
 def completed_record(db: Path, artifact: str, claim: str, decision: str, payload: dict, url: str) -> bool:
@@ -99,6 +122,8 @@ def completed_record(db: Path, artifact: str, claim: str, decision: str, payload
 
 
 def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, provenance: dict) -> None:
+    if hashlib.sha256(comment_path.read_bytes()).hexdigest() != sha:
+        raise RuntimeError("comment changed during measurement")
     db = ROOT / "bot" / "ledger.db"
     (ROOT / "bot" / "receipts").mkdir(parents=True, exist_ok=True)
     short = sha[:12]
@@ -108,7 +133,7 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
         with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True) as conn:
             if conn.execute("SELECT 1 FROM artifacts WHERE artifact_id = ?", (legacy_id,)).fetchone():
                 raise RuntimeError(f"ambiguous legacy publication record {legacy_id}; reconcile before retry")
-    scope = f"i{issue}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}"
+    scope = f"measurement-i{issue}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}"
     payload = {"expression": "sha256 of the comment body", "result": sha,
                "verified": True, "backend": "sha256sum",
                "inputs": {"target_url": url, "measurement": json.dumps(measurements, sort_keys=True),
@@ -125,7 +150,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
             "--artifact-id", artifact)
         run("--action", "record-decision", "--decision-id", decision,
             "--artifact-id", artifact,
-            "--title", f"Post comment {short}", "--rationale", "Measured by 40/8 trio and recorded in the kernel before posting.",
+            "--title", f"Record measurement for comment {short}",
+            "--rationale", "The measurement completed. Scores are preserved as measured. Delivery requires a GitHub receipt.",
             "--status", "active", "--verdict", "positive")
     prefix = f"comment-{short}-{scope}"
     bundle = publish_pair(run, ROOT / "bot" / "receipts", prefix)
@@ -139,6 +165,13 @@ def publication_body(source: str, repo: str, issue: str) -> tuple[str, str]:
     return f"{source}\n\n{marker}", marker
 
 
+def verify_permalink(url: str, repo: str, issue: str) -> None:
+    if not isinstance(url, str) or not re.fullmatch(
+            rf"https://github\.com/{re.escape(repo)}/(?:issues|pull)/{issue}#issuecomment-[1-9][0-9]*",
+            url, re.IGNORECASE):
+        raise RuntimeError("missing or mismatched publication permalink")
+
+
 def publish(repo: str, issue: str, body: str, marker: str) -> str:
     def run(command, **kwargs):
         return subprocess.run(command, capture_output=True, text=True, check=True, timeout=90, **kwargs)
@@ -150,14 +183,26 @@ def publish(repo: str, issue: str, body: str, marker: str) -> str:
                 and marker in (comment.get("body") or "")]
     if len(previous) > 1 or (previous and previous[0].get("body") != body):
         raise RuntimeError("conflicting prior publication for this event")
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    key = hashlib.sha256(marker.encode()).hexdigest()
+    receipt = ROOT / "bot" / "receipts" / f"publication-{key}.json"
     if previous:
-        return previous[0]["html_url"]
-    response = run(["gh", "api", f"repos/{repo}/issues/{issue}/comments", "-X", "POST", "--input", "-"],
-                   input=json.dumps({"body": body}, ensure_ascii=False))
-    posted = json.loads(response.stdout)
+        posted = previous[0]
+    else:
+        if receipt.exists():
+            raise RuntimeError("recorded publication not visible; refusing to resend")
+        publication_state.record(ROOT, marker, author, digest)
+        response = run(["gh", "api", f"repos/{repo}/issues/{issue}/comments", "-X", "POST", "--input", "-"],
+                       input=json.dumps({"body": body}, ensure_ascii=False))
+        posted = json.loads(response.stdout)
     if posted.get("body") != body or (posted.get("user") or {}).get("login") != author:
         raise RuntimeError("GitHub publication does not match the measured body and author")
-    return posted["html_url"]
+    url = posted.get("html_url")
+    verify_permalink(url, repo, issue)
+    if str(posted.get("id")) != url.rsplit("-", 1)[1]:
+        raise RuntimeError("publication ID and permalink differ")
+    publication_state.record(ROOT, marker, author, digest, url)
+    return url
 
 
 def publication_receipt(url: str, body: str, marker: str, provenance: dict) -> None:
@@ -184,7 +229,9 @@ def main() -> int:
     ap.add_argument("comment", type=Path)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--issue", required=True)
-    ap.add_argument("--post", action="store_true", help="post after measure + record (default: measure and record without posting)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--draft", action="store_true", help="measure only, without a ledger entry or GitHub write (default)")
+    mode.add_argument("--post", action="store_true", help="authorize posting after measurement and ARK validation")
     ap.add_argument("--ops-ref", default="origin/ops-state")
     ap.add_argument("--process-map", type=Path, default=os.environ.get("ELEPHANT_PROCESS_MAP"),
                     help="measurement input; required unless ELEPHANT_PROCESS_MAP is set")
@@ -207,14 +254,18 @@ def main() -> int:
         measurements, provenance = measure(snapshot, args.ops_ref, args.process_map)
         print("=== 40/8 measurement (as-is, not chanced) ===")
         for name, m in measurements.items():
-            print(f"{name:12s} exit={m['exit']} :: {m['signal']}")
+            if m.get("score") is None:
+                print(f"{name:12s} {m['signal']}")
+            else:
+                print(f"{name:12s} exit={m['exit']} :: {m['signal']}")
+        if not args.post:
+            print(f"[draft] sha256={sha} measured only")
+            return 0
         kernel_record(snapshot, sha, url, measurements, provenance)
-    if args.post:
-        posted_url = publish(args.repo, args.issue, body, marker)
-        publication_receipt(posted_url, body, marker, provenance)
-        print(f"[post] {posted_url}")
-    else:
-        print("[post] skipped (--post not given); record ready")
+    posted_url = publish(args.repo, args.issue, body, marker)
+    verify_permalink(posted_url, args.repo, args.issue)
+    publication_receipt(posted_url, body, marker, provenance)
+    print(f"[post] {posted_url}")
     return 0
 
 
