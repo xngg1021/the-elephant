@@ -1312,7 +1312,8 @@ def main(argv: list[str] | None = None) -> int:
                 current_items[key] = snapshot_issue(number)
                 changes.append({"type": "new", "number": number, "title": current_items[key]["title"], "state": current_items[key]["state"]})
 
-        if changes and state.get("issue_number") is not None and not args.no_issue:
+        # Event IDs already cover activity. Keep the late read for snapshot changes.
+        if state.get("issue_number") is not None and not args.no_issue and any(c["type"] != "activity" for c in changes):
             already = posted_change_fingerprints(state["issue_number"])
             # A failed state commit leaves the old snapshot: an already-announced transition would diff again.
             changes = [c for c in changes if c.get("type") == "activity" or change_fingerprint(c, current_items) not in already]

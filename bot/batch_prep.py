@@ -89,8 +89,8 @@ def _priority(issue: dict) -> str:
 
 
 def fetch_issue(number: int) -> dict:
+    """Read only the issue fields used in packet preparation, not approval comments."""
     issue = gh_json([f"repos/{UPSTREAM}/issues/{number}"])
-    comments = _comments_all(UPSTREAM, number)
     return {
         "number": number,
         "kind": "pr" if issue.get("pull_request") else "issue",
@@ -104,9 +104,6 @@ def fetch_issue(number: int) -> dict:
         "updated_at": issue["updated_at"],
         "author": (issue.get("user") or {}).get("login", "unknown"),
         "body": (issue.get("body") or "")[:8000],
-        "comment_count": len(comments),
-        "last_comment": (comments[-1].get("body") or "")[:500] if comments else "",
-        "last_comment_user": (comments[-1].get("user") or {}).get("login", "") if comments else "",
         "html_url": issue["html_url"],
     }
 
