@@ -19,7 +19,7 @@ def observe(tree, allow):
         raise RuntimeError("wrong watcher under test")
     os.environ.pop("GITHUB_EVENT_NAME", None)
     with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()):
-        root = Path(directory)
+        root = Path(directory).resolve()  # Match the watcher's resolved ROOT on macOS.
         watch.ROOT, watch.REPORTS_DIR = root, root / "reports"
         watch.TRACKED, watch.SEARCHES = [17], []
         item = dict(number=17, title="example", state="open", comments=0,
