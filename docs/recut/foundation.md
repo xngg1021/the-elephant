@@ -22,6 +22,25 @@ In `checks/pins/base.sha256`, `# name` applies until `name.sha256` takes over.
 Add `-  path` to the active sheet. Review `sh kernel/run.sh` changes and
 `checks/expected.json` before committing. This never rebuilds historical data.
 
-Integrate on the development branch, never on comparison refs. Start with
-Foundation. ARK precedes Publish and Edition; publish the ledger checksum
-before accepting Edition. Run Replay before Watch and Guard for receipts.
+## Reviewing a change
+
+Open each engine change against the integrated development tip. Keep that
+base independent of sibling PRs. Bind the review to both commit IDs and the
+computed merge tree. An empty refresh of either parent invalidates an old
+receipt, even when all file bytes match.
+
+Compare each change to the upstream development tip. Preserve the shared
+development history when bringing that line to an older main. Squashing
+individual options onto a pre-integration main loses their shared history.
+Only tracked test modules activate their declared test counts.
+
+The ledger has its own release history. The [edition check](edition.md)
+verifies the historical publication and the selected tip, then renders
+the latter. Never use a sibling PR as the source
+of a required check. The stored checksum, original Git blobs, and a root
+index must be available before a repository can validate delivery.
+
+The layer check follows executable references from consumers to providers.
+L1 contains FAMS and matching, L2 checks evidence, L3 adapts hosts, L4
+owns triage and L5 produces read-only views. Tests and build tools exercise
+these layers without becoming runtime dependencies.
