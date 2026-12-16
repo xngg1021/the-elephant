@@ -35,8 +35,9 @@ ark() {
 }
 '''
         body = text[text.index('# --- byte-pinned'):text.index('# --- export + validate')]
-        rows = subprocess.check_output(['sh', '-ec', 'ROOT=$PWD\n' + helpers + capture + body],
-                                       cwd=tmp, text=True).splitlines()
+        # Keep the historical script out of Windows command-line quoting.
+        script = ('ROOT=$PWD\n' + helpers + capture + body).encode('utf-8')
+        rows = subprocess.check_output(['sh', '-e'], input=script, cwd=tmp).decode('utf-8').splitlines()
         records = {}
         for row in rows:
             args = row.rstrip('\0').split('\0')
