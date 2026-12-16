@@ -1,0 +1,5 @@
+{
+  "finding": "P1-05",
+  "source": "checks/main_rules.py",
+  "also": [".github/main-rules.json", "checks/expected.json"]
+}
