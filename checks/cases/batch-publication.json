@@ -1,0 +1,5 @@
+{
+  "finding": "P1-07",
+  "source": "bot/batch_prep.py",
+  "also": ["bot/publication_state.py", "checks/expected.json"]
+}
