@@ -7,10 +7,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 
+TRANSITION = runpy.run_path(str(Path(__file__).with_name('transition.py')))
+POLICY = TRANSITION['POLICY']
 STAGES = {"base": (False, "regression"), "merged": (True, "regression"),
           "allowed": (True, "allow"), "withdrawn": (False, "regression")}
 
@@ -93,6 +96,9 @@ def check_pin_delta(repo, base, merged, sheet, accounted):
             raise ValueError(f'duplicate pin in {sheet}')
         return set(lines)
     before, after = rows(base), rows(merged)
+    for path in {r.partition('  ')[2] for r in before} - {r.partition('  ')[2] for r in after}:
+        if git(repo, 'ls-tree', merged, '--', path):
+            raise ValueError(f'{sheet}: removed pin for retained path {path}')
     for rev, delta in ((base, before - after), (merged, after - before)):
         for line in delta:
             digest, _, name = line.partition('  ')
@@ -102,12 +108,33 @@ def check_pin_delta(repo, base, merged, sheet, accounted):
         raise ValueError(f'{sheet}: no corresponding content change')
 
 
+def transition(repo, base, merged):
+    tree = object_id(git(repo, 'rev-parse', base + '^{tree}'))
+    source = TRANSITION
+    if tree not in source['LEGACY']:
+        return None
+    checkpoint = source['DEVELOPMENT']
+    if object_id(git(repo, 'merge-base', checkpoint, merged)) != checkpoint:
+        raise ValueError('migration requires the reviewed development ancestor')
+    return source
+
+
 def classify(repo, base, merged):
+    migration = transition(repo, base, merged)
+    if migration:
+        # No subsequent edit inherits a path exception from the initial import.
+        classify(repo, migration['DEVELOPMENT'], merged)
+        migration['audit'](git, repo, base, merged)
     current = inventory(repo, merged)
     previous = inventory(repo, base)
     paths = set(git(repo, 'diff', '--no-renames', '--name-only', '-z', base, merged).decode().split('\0')[:-1])
     moved = inventory_move(repo, base, merged, paths)
     accounted = set(moved)
+    if migration:
+        for group in migration['GROUPS'].values():
+            accounted.update(group)
+        if 'verify-summary' not in current:
+            raise ValueError('migration must demonstrate the adopted instrument policy')
     accounted.update(p for p in paths if p.endswith('.md'))
     # Tracked pytest modules are exercised on all native runners. A new test
     # never exempts its corresponding implementation from a four-stage probe.
@@ -136,10 +163,10 @@ def classify(repo, base, merged):
     uncovered = paths - accounted - sheets
     if uncovered:
         raise ValueError(f'code changes need a new or revised case; uncovered paths: {sorted(uncovered)}')
-    for sheet in sorted(sheets):
+    for sheet in ([] if migration else sorted(sheets)):
         check_pin_delta(repo, base, merged, sheet, accounted)
     kind = 'regression' if cases else 'inventory-move' if moved else 'test-only' if tests else 'documentation' if paths else 'empty-diff'
-    return cases, kind
+    return cases, "inventory-transition" if migration else kind
 
 
 def lookup_cases(repo, base, head):
@@ -165,37 +192,70 @@ def selected(repo, base, head, merge):
     return cases, kind, probes, digest
 
 
+def protocol(repo, base, key, spec, kind, merged=None):
+    # A missing implementation has no historical regression result. Only
+    # declared introductions get two controls, both on the integrated tree.
+    path = spec['source']
+    if (POLICY['introduction'].get(key) == [path, *spec.get('also', [])]
+            and not git(repo, 'ls-tree', base, '--', path)):
+        return 'introduction', {'merged': (True, 'deny'), 'allowed': (True, 'allow')}
+    if kind == 'inventory-transition' and POLICY['observe'].get(key) == spec:
+        return 'policy-observation', dict(STAGES, merged=(False, 'regression'))
+    if merged and POLICY['preserve'].get(key) == spec and kind != 'inventory-transition':
+        # Only the reviewed probe port qualifies. Other independent commits
+        # may have changed the root tree, but not these inputs or this port.
+        paths = ('.github/workflows/backlog-watch.yml', 'checks/cases/batch-retry.py',
+                 'checks/cases/verify-summary.py')
+        checkpoint = TRANSITION['DEVELOPMENT']
+        if (object_id(git(repo, 'merge-base', checkpoint, base)) == checkpoint
+                and git(repo, 'ls-tree', base, '--', *paths) == git(repo, 'ls-tree', checkpoint, '--', *paths)
+                and sha(git(repo, 'ls-tree', merged, '--', *paths)) == 'b04ab9414013304f8bec9c16abdd0388101b0786fb5832904f3fcb40b97e580d'):
+            return 'preservation', dict(STAGES, base=(True, 'regression'), withdrawn=(True, 'regression'))
+    return 'regression', STAGES
+
+
 def capture(repo, base, head, merge, out):
     (out / 'receipt.json').unlink(missing_ok=True)
     tree = binding(repo, base, head, merge)
     cases, kind, probes, digest = selected(repo, base, head, merge)
     out.mkdir(parents=True, exist_ok=True)
-    evidence = {"schema": 1, "base": base, "candidate": head, "merge": merge, "merge_tree": tree,
+    evidence = {"schema": 2, "base": base, "candidate": head, "merge": merge, "merge_tree": tree,
                 "classification": kind, "probe_sha256": digest, "cases": {}}
+    if kind == 'inventory-transition':
+        context = transition(repo, base, head)
+        evidence['transition'] = context['audit'](git, repo, base, merge)
     (out / "merge.commit").write_bytes(git(repo, "cat-file", "commit", merge))
     with tempfile.TemporaryDirectory() as temp:
         tmp = Path(temp)
         probe = tmp / "probe.py"
         with checkout(repo, base, tmp / "base") as before, checkout(repo, merge, tmp / "merge") as after:
+            plans = {}
             for case, spec in cases.items():
                 if not re.fullmatch(r"[a-z0-9-]+", case):
                     raise ValueError("invalid case name")
                 path = spec["source"]
                 payload = git(repo, "show", f"{merge}:{path}")
                 related = {p:sha(git(repo, 'show', f'{merge}:{p}')) for p in spec.get('also', [])}
-                evidence["cases"][case] = dict(spec, source_sha256=sha(payload), related=related, stages={})
-            for stage, (expect, mode) in STAGES.items():
+                name, plans[case] = protocol(repo, base, case, spec, kind, merge)
+                evidence["cases"][case] = dict(spec, protocol=name, source_sha256=sha(payload), related=related, stages={})
+            for stage in STAGES:
                 target = before if stage == "base" else after
                 if stage == "withdrawn":
                     git(after, "revert", "--no-commit", "-m", "1", merge)
                     if object_id(git(after, "write-tree")) != object_id(git(repo, "rev-parse", base + "^{tree}")):
                         raise ValueError("withdrawing the candidate did not restore the base tree")
                 for case, data in evidence["cases"].items():
+                    if stage not in plans[case]:
+                        continue
+                    expect, mode = plans[case][stage]
                     probe.write_bytes(probes[case])
                     result = subprocess.run([sys.executable, "-I", str(probe), str(target), case, mode],
                                             capture_output=True, timeout=90)
                     # A missing module, collection error or unrelated process failure is not a red control.
-                    observation = json.loads(result.stdout)
+                    try:
+                        observation = json.loads(result.stdout)
+                    except ValueError as exc:
+                        raise ValueError(f"{case}/{stage}: invalid observation, rc={result.returncode}") from exc
                     if (observation != {"case": case, "mode": mode, "passed": expect}
                             or result.returncode != int(not expect) or result.stderr):
                         raise ValueError(f"{case}/{stage}: invalid observation, rc={result.returncode}")
@@ -208,6 +268,8 @@ def capture(repo, base, head, merge, out):
 
 def verify(repo, folder, replay=True):
     doc = json.loads((folder / "receipt.json").read_bytes())
+    if doc.get('schema') != 2:
+        raise ValueError('expected schema 2; replay historical receipts with their original verifier')
     raw_merge = (folder / "merge.commit").read_bytes()
     merge_oid = subprocess.check_output(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"], input=raw_merge)
     if object_id(merge_oid) != doc["merge"] or binding(repo, doc["base"], doc["candidate"], doc["merge"]) != doc["merge_tree"]:
@@ -215,20 +277,25 @@ def verify(repo, folder, replay=True):
     cases, kind, _, digest = selected(repo, doc["base"], doc["candidate"], doc["merge"])
     if kind != doc['classification']:
         raise ValueError('diff classification mismatch')
+    if kind == 'inventory-transition':
+        context = transition(repo, doc['base'], doc['candidate'])
+        if doc.get('transition') != context['audit'](git, repo, doc['base'], doc['merge']):
+            raise ValueError('transition evidence mismatch')
     if digest != doc["probe_sha256"]:
         raise ValueError("probe binding mismatch")
     if set(cases) != set(doc["cases"]):
         raise ValueError("case inventory mismatch")
     for case, row in doc["cases"].items():
         spec = cases[case]
-        if any(row.get(k) != v for k, v in spec.items()) or set(row["stages"]) != set(STAGES):
+        name, stages = protocol(repo, doc['base'], case, spec, kind, doc['merge'])
+        if row.get('protocol') != name or any(row.get(k) != v for k, v in spec.items()) or set(row["stages"]) != set(stages):
             raise ValueError("case identity or stages mismatch")
         if sha(git(repo, "show", f"{doc['merge']}:{spec['source']}")) != row["source_sha256"]:
             raise ValueError("implementation binding mismatch")
         related = {p:sha(git(repo, 'show', f"{doc['merge']}:{p}")) for p in spec.get('also', [])}
         if row.get('related') != related:
             raise ValueError('related source binding mismatch')
-        for stage, (expected, mode) in STAGES.items():
+        for stage, (expected, mode) in stages.items():
             signal = row["stages"][stage]
             path = folder / f"{case}-{stage}.json"
             raw = path.read_bytes()
@@ -255,5 +322,5 @@ if __name__ == "__main__":
         result = verify(a.repo.resolve(), a.out.resolve())
     else:
         result = capture(a.repo.resolve(), a.base, a.candidate, a.merge, a.out.resolve())
-    details = ', '.join(sorted(result['cases'])) or 'no regression cases'
+    details = ', '.join(f"{k} ({v['protocol']})" for k,v in sorted(result['cases'].items())) or 'no regression cases'
     print(f"{result['classification']}: {details}")

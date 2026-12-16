@@ -1,0 +1,5 @@
+{
+  "finding": "P1-04",
+  "source": "kernel/merge_receipt.py",
+  "also": ["kernel/transition.py", "checks/transition.json", "checks/expected.json"]
+}

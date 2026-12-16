@@ -1,4 +1,5 @@
 """Replay the Watch restore and staging steps; isolate only the remote approval read."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,8 @@ def step(workflow, name):
 
 def observe(tree, allow):
     workflow = (tree / '.github/workflows/backlog-watch.yml').read_text(encoding='utf-8')
-    restore = step(workflow, 'Restore state and batch-state from the ops-state ledger')
+    name = 'Restore state and batch-state from the ops-state ledger'
+    restore = step(workflow, name if name in workflow else 'Restore batch-state from the ops-state ledger')
     sync = step(workflow, 'Sync ledger artifacts into the ops-state checkout')
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(tree / 'bot'))
@@ -47,7 +49,11 @@ def observe(tree, allow):
             if local.read_bytes() != base:
                 raise RuntimeError('restore did not seed runner batch state')
             (local if allow else target).write_bytes(decision)
-            with patch.object(watch, 'remote_approval_ids', return_value=set()):
+            if not (bot/'state.json').exists():
+                (bot/'state.json').write_bytes(b'{}\n')  # historical cache hit
+            remote = (patch.object(watch, 'remote_approval_ids', return_value=set())
+                      if 'remote_approval_ids' in sync.co_names else nullcontext())
+            with remote:
                 exec(sync, {'__name__': '__main__'})
             return target.read_bytes() == decision
         finally:

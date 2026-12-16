@@ -1,0 +1,23 @@
+{
+  "groups": {
+    "inventory": [".gitattributes", ".github/workflows/pin-check.yml", "checks/pins.py", "kernel/engine-manifest.txt", "kernel/receipts.json", "kernel/historical.sh", "kernel/run.sh"],
+    "native": [".github/workflows/tests.yml", "bot/conftest.py", "checks/expected.json", "checks/full_suite.py", "pytest.ini", "requirements.txt"],
+    "exports": ["bot/bundles.py", "bot/gate_post.py", "bot/record_digest.py", "kernel/ark.py", "kernel/exports.py"],
+    "edition": [".github/workflows/edition.yml", ".github/workflows/site.yml", "checks/delivery.py"],
+    "proto": ["proto/fams/authority.py", "proto/fams/derived.py", "proto/fams/flywheel.py", "proto/fams/guard.py", "proto/fams/host.py", "proto/fams/retrieval.py"]
+  },
+  "introduction": {
+    "watch-report": ["bot/watch_reconciliation.py", "bot/watch_timing.py", "checks/expected.json"],
+    "replay-selection": ["kernel/merge_receipt.py", ".github/workflows/replay.yml"],
+    "receipt-boundary": ["kernel/merge_receipt.py", "kernel/transition.py", "checks/transition.json", "checks/expected.json"],
+    "ark-light": ["checks/ark_light.py"],
+    "main-rules": ["checks/main_rules.py", ".github/main-rules.json", "checks/expected.json"]
+  },
+  "observe": {
+    "required-instruments": {"finding": "P2-01", "source": "bot/backlog_watch.py"}
+  },
+  "preserve": {
+    "batch-retry": {"finding": "P1-01", "source": "bot/backlog_watch.py", "also": [".github/workflows/backlog-watch.yml", "bot/operations.py", ".gitignore"]},
+    "verify-summary": {"finding": "P2-01", "source": ".github/workflows/backlog-watch.yml"}
+  }
+}
