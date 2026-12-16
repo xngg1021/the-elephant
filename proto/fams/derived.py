@@ -13,6 +13,21 @@ from .authority import RevokedWrite
 KINDS = frozenset({"summary", "embedding", "profile"})
 
 
+def _check_migration(db, row):
+    ref = row["ref"]
+    existing = db.execute("SELECT parent, payload FROM derived WHERE ref=?", (ref,)).fetchone()
+    if existing is None:
+        return
+    parent, payload = existing
+    if parent != row["source_ref"]:
+        raise ValueError(f"conflicting derived parentage for {ref!r}: "
+                         f"durable {parent!r} vs in-memory {row['source_ref']!r}")
+    # Only revocation is cumulative. Compare JSON types too (true != 1).
+    stored = dict(json.loads(payload), revoked=False)
+    if json.dumps(stored, sort_keys=True) != json.dumps(dict(row, revoked=False), sort_keys=True):
+        raise ValueError(f"conflicting derived payload for {ref!r}")
+
+
 class DerivedRegistry:
     def __init__(self, tombstones=None):
         self._rows = []
@@ -81,30 +96,18 @@ class DerivedRegistry:
         the transitive closure is flagged revoked here.
         """
         if self.authority is None:
-            # Fail closed BEFORE any durable write: an in-memory row whose parent
-            # disagrees with the durable store must not be silently discarded.
+            # Check all rows before appending any prior revocations.
             with tombstones.transaction() as db:
                 for row in self._rows:
-                    existing = db.execute("SELECT parent FROM derived WHERE ref=?", (row["ref"],)).fetchone()
-                    if existing and existing[0] != row["source_ref"]:
-                        raise ValueError(
-                            f"conflicting derived parentage for {row['ref']!r}: "
-                            f"durable {existing[0]!r} vs in-memory {row['source_ref']!r}"
-                        )
+                    _check_migration(db, row)
             migrated_swept = {row["ref"] for row in self._rows if row["revoked"] or row["ref"] in self._revoked}
             prior_revoked = sorted(ref for ref in self._revoked if ref not in migrated_swept and ref != source_ref)
             for ref in prior_revoked:
                 tombstones.revoke(ref, reason, origin)
             with tombstones.transaction() as db:
                 for row in self._rows:
-                    # Re-check inside the migration transaction: a conflicting durable
-                    # registration inserted after the pre-check must still fail closed.
-                    existing = db.execute("SELECT parent FROM derived WHERE ref=?", (row["ref"],)).fetchone()
-                    if existing and existing[0] != row["source_ref"]:
-                        raise ValueError(
-                            f"conflicting derived parentage for {row['ref']!r}: "
-                            f"durable {existing[0]!r} vs in-memory {row['source_ref']!r}"
-                        )
+                    # Another writer may have registered the ref since preflight.
+                    _check_migration(db, row)
                     swept = int(row["revoked"] or row["ref"] in self._revoked)
                     db.execute(
                         "INSERT INTO derived VALUES (?,?,?,?) "

@@ -698,6 +698,17 @@ def test_line_location_retrieval_preserves_file_and_error_numbers():
     assert index.search("Errno 7 opening task.py:99 in load") == []
     index.add("production line 12 scheduled for service", "check schedule", "tester", "plant")
     assert index.search("production line 33 scheduled for service") == []
+    for suffix in ("", " at job.py:4", '\n  File "job.py", line 4, in load'):
+        idx = FailureIndex()
+        first = "ValueError: production line 12 stopped" + suffix
+        second = first.replace("12", "33")
+        assert idx.add_if_unique(first, "repair 12", "tester", "L12") is None
+        assert not idx.search(second)
+        assert idx.add_if_unique(second, "repair 33", "tester", "L33") is None
+        moved = second.replace("4", "9")
+        prior = idx.add_if_unique(moved, "duplicate", "tester", "again")
+        assert prior is not None and prior["ref"] == "L33"
+        assert [r["ref"] for r in idx.search(moved)] == ["L33"]
 
 
 def test_standalone_derived_registry_rejects_registration_after_sweep(tmp_path):
@@ -1058,6 +1069,24 @@ def test_flywheel_and_guard_edge_cases(tmp_path):
     reg_mem.register("x-mig", "embedding", "parent-a")
     with pytest.raises(ValueError, match="parentage"):
         reg_mem.revoke_with(tomb_mig, "other", "reason", "user")
+    durable = DerivedRegistry(tomb_mig)
+    durable.register("same-parent", "summary", "src", data={"count": 1})
+    before = durable.rows()
+    for kind, count in (("embedding", 1), ("summary", 2), ("summary", True)):
+        pending = DerivedRegistry()
+        pending.register("same-parent", kind, "src", data={"count": count})
+        pending.sweep("prior")
+        original = pending.rows()
+        with pytest.raises(ValueError, match="conflicting derived"):
+            pending.revoke_with(tomb_mig, "other", "reason", "user")
+        assert pending.authority is None and pending.rows() == original
+        assert DerivedRegistry(Tombstones(tomb_mig.path)).rows() == before
+        assert not tomb_mig.rows()
+    retry = DerivedRegistry()
+    retry.register("same-parent", "summary", "src", data={"count": 1})
+    retry.sweep("src")
+    retry.revoke_with(tomb_mig, "unrelated", "reason", "user")
+    assert durable.rows() == [before[0], dict(before[1], revoked=True)]
     # Clean migration (no conflict) still works and preserves in-memory revocations.
     tomb_mig2 = Tombstones(tmp_path / "t-mig2.jsonl")
     DerivedRegistry(tomb_mig2).register("x-mig2", "summary", "parent-b")
