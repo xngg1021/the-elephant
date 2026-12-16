@@ -188,10 +188,14 @@ def test_publisher_freezes_source_bytes_for_measurement_and_record(monkeypatch, 
         seen["sha"] = sha
     monkeypatch.setattr(gate_post, "measure", measure)
     monkeypatch.setattr(gate_post, "kernel_record", record)
-    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--process-map", str(draft), "--repo", "sample/project", "--issue", "1"])
+    url = "https://github.com/sample/project/issues/1#issuecomment-7"
+    monkeypatch.setattr(gate_post, "publish", lambda *args: url)
+    monkeypatch.setattr(gate_post, "publication_receipt", lambda *args: None)
+    monkeypatch.setattr(sys, "argv", ["gate_post", str(draft), "--process-map", str(draft), "--repo", "sample/project", "--issue", "1", "--post"])
     assert gate_post.main() == 0
-    assert seen["measured"] == seen["recorded"] == b"original\n"
-    assert seen["sha"] == hashlib.sha256(b"original\n").hexdigest()
+    expected = gate_post.publication_body("original\n", "sample/project", "1")[0].encode()
+    assert seen["measured"] == seen["recorded"] == expected
+    assert seen["sha"] == hashlib.sha256(expected).hexdigest()
 
 
 def test_publisher_ledger_ids_include_repository_and_reject_legacy_collision(monkeypatch, tmp_path):
@@ -226,7 +230,8 @@ def test_publisher_ledger_ids_include_repository_and_reject_legacy_collision(mon
     assert not list((legacy / "bot" / "receipts").iterdir())
 
 
-def test_publisher_recovers_lost_response_and_ignores_forged_marker(monkeypatch):
+def test_publisher_recovers_lost_response_and_ignores_forged_marker(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate_post, "ROOT", tmp_path)
     body, marker = gate_post.publication_body("draft\n", "a/repo", "7")
     comments = [{"id": 10, "user": {"login": "untrusted"}, "body": body}]
     posts = []
@@ -404,6 +409,7 @@ def _setup_offline_main(
     monkeypatch.setattr(bw, "REPORTS_DIR", repo_root / "bot" / "reports")
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
+    monkeypatch.setattr(bw, "snapshot_issue", lambda n: dict(base_state["items"][str(n)]))
     monkeypatch.setattr(bw, "search_numbers", lambda q, cursor=None: [])
     monkeypatch.setattr(bw, "conditional_events", lambda etag, *_: (304, etag, []))
     monkeypatch.setattr(bw, "posted_change_fingerprints", lambda n: set())
@@ -1302,7 +1308,7 @@ def _seed_bot_package(directory: Path) -> None:
     """A real checkout carries the bot package; temp workspaces that run the
     workflow's sync step (which imports backlog_watch) must carry it too."""
     (directory / "bot").mkdir(parents=True, exist_ok=True)
-    for mod in ("backlog_watch.py", "operations.py", "decisions.py"):
+    for mod in ("backlog_watch.py", "operations.py", "decisions.py", "watch_poll.py", "watch_reconciliation.py"):
         src_mod = Path(bw.__file__).parent / mod
         if src_mod.exists():
             shutil.copy2(src_mod, directory / "bot" / mod)
@@ -1674,6 +1680,7 @@ def test_packet_cold_runner_recovers_with_real_ledger_remote(monkeypatch, tmp_pa
     posts = []
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
+    monkeypatch.setattr(bw, "snapshot_issue", lambda n: dict(state["items"][str(n)]))
     monkeypatch.setattr(bw, "conditional_events", lambda etag, *_: (304, etag, []))
     monkeypatch.setattr(bw, "_comments_all", lambda repo, number: list(comments.get(number, [])))
 
@@ -3254,12 +3261,7 @@ def _ops_fixture(tmp_path: Path):
     (root / "bot" / "state.json").write_text('{"seen_event_ids": ["1"]}\n', encoding="utf-8")
     (root / "bot" / "batch-state.json").write_text("{}\n", encoding="utf-8")
     (root / "bot" / "reports" / "watch-1.md").write_text("report\n", encoding="utf-8")
-    # The workflow's sync step imports the bot package (backlog_watch -> operations,
-    # decisions): the fixture must carry it like a real checkout does.
-    for mod in ("backlog_watch.py", "operations.py", "decisions.py"):
-        src_mod = Path(bw.__file__).parent / mod
-        if src_mod.exists():
-            shutil.copy2(src_mod, root / "bot" / mod)
+    _seed_bot_package(root)
     subprocess.run(["git", "clone", "-q", "-b", "ops-state", str(origin), str(root / "_ops_state")], check=True)
     return origin, root
 
@@ -3280,6 +3282,7 @@ def test_durable_approval_pending_survives_cold_runner(monkeypatch, tmp_path):
     monkeypatch.setattr(bw, "ROOT", root)
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
+    monkeypatch.setattr(bw, "snapshot_issue", lambda n: dict(state["items"][str(n)]))
     monkeypatch.setattr(bw, "conditional_events", lambda etag, *_: (304, etag, []))
     monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((42, bw.OWNER, "/approve 54572 comment\napproved text")))
     monkeypatch.setattr(bw, "_leg_b_enabled", lambda: (True, "test"))
@@ -3424,6 +3427,7 @@ def test_durable_approval_preserves_newer_remote_receipt(monkeypatch, tmp_path):
     monkeypatch.setattr(bw, "ROOT", root)
     monkeypatch.setattr(bw, "TRACKED", [54572])
     monkeypatch.setattr(bw, "SEARCHES", [])
+    monkeypatch.setattr(bw, "snapshot_issue", lambda n: dict(state["items"][str(n)]))
     monkeypatch.setattr(bw, "conditional_events", lambda etag, *_: (304, etag, []))
     monkeypatch.setattr(bw, "_comments_all", lambda repo, number: _cmts((42, bw.OWNER, "/approve 54572 comment\ntext")))
     monkeypatch.setattr(bw, "_leg_b_enabled", lambda: (True, "test"))
@@ -3837,6 +3841,7 @@ def test_verify_uses_sys_executable_and_handles_timeout(monkeypatch, tmp_path):
 
 def test_batch_prep_table_columns_and_stdin_issue_creation(monkeypatch, tmp_path):
     import batch_prep as bp
+    monkeypatch.setattr(bp, "ROOT", tmp_path)
 
     packets = [{
         "number": 54572, "title": "fuzzy edit", "kind": "issue", "priority": "P1",
@@ -3855,7 +3860,11 @@ def test_batch_prep_table_columns_and_stdin_issue_creation(monkeypatch, tmp_path
 
     def fake_run(cmd, **kw):
         calls.append((cmd, kw.get("input")))
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"number": 99, "html_url": "https://example.invalid/99"}), stderr="")
+        result = {"login": "owner"} if cmd[2] == "user" else []
+        if "POST" in cmd:
+            result = {**json.loads(kw["input"]), "number": 99, "html_url": "https://example.invalid/99",
+                      "user": {"login": "owner"}, "state": "open"}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(result), stderr="")
 
     monkeypatch.setattr(bp, "_run", fake_run)
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "", ""))
@@ -4161,7 +4170,7 @@ def test_site_job_guard_admits_only_trusted_triggers():
 
 def test_dependency_contract_is_declared_in_requirements_txt_and_used_by_ci():
     root = Path(__file__).resolve().parent.parent
-    declared = {re.split(r"[<>=!~\s]", line.strip(), 1)[0].lower() for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
+    declared = {re.split(r"[<>=!~\s]", line.strip(), maxsplit=1)[0].lower() for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
     assert {"pytest", "pyyaml", "ruamel.yaml", "markdown", "bleach"} <= declared
     assert any("  requirements.txt" in p.read_text(encoding="utf-8")
                for p in (root / "checks/pins").glob("*.sha256"))

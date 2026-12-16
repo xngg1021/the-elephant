@@ -21,3 +21,19 @@ independent publishers.
 Missing instrument measurements remain warnings. If a log exists, failure to
 copy it is an error. A card with no measurement says `not measured`; a real zero
 remains `0/40`. The scheduled path handles local packets only.
+
+## Watch reconciliation
+
+The first live poll after upgrade, a UTC date change and an event gap refresh every
+saved watch item, including on HTTP 304. One issue is read once per sweep. A batch
+candidate alone cannot subscribe an issue to digest notifications. Replays cannot
+advance the live checkpoint. A scheduled run in a public GitHub.com repository
+checks up to ten schedule records in one public request. An interval over 90
+minutes newer than the last sweep triggers reconciliation. This detects a gap
+when the next run starts. It cannot start a missed run. Unavailable history
+produces a warning and leaves daily and event checks active. A local history
+supplied with `--runs PATH` takes precedence. Replays skip the history request.
+
+With `--record`, the watcher archives the exact card input at
+`bot/outbox/digest-<digest_sha256>.json`. Verify its SHA-256 after a fresh
+ledger checkout. Historical cards without matching bytes remain unverified.
