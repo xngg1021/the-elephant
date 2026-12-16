@@ -38,8 +38,11 @@ def test_edition_is_content_bound(tmp_path):
 
 
 def test_bad_edition_pin_does_not_publish(tmp_path, monkeypatch):
-    monkeypatch.setattr(exports, 'source_tree', lambda root, rev: {'item-ceg.json': 'g', 'item-decisions.json': 'd'})
-    monkeypatch.setattr(exports, 'git', lambda root, *args: b'{}')
+    # Exercise the real binary Git reader, including the same blob twice.
+    subprocess.check_call(['git', 'init', '-q', str(tmp_path)])
+    oid = subprocess.check_output(['git', '-C', str(tmp_path), 'hash-object', '-w', '--stdin'],
+                                  input=b'{}').decode('ascii').strip()
+    monkeypatch.setattr(exports, 'source_tree', lambda root, rev: {'item-ceg.json': oid, 'item-decisions.json': oid})
     monkeypatch.setattr(exports, 'corrected', lambda raw: (raw, [], []))
     monkeypatch.setattr(exports.ark, 'validate_bytes', lambda *args: {})
     for suffix in ('ceg', 'decisions'):

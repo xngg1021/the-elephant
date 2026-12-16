@@ -29,7 +29,7 @@ import operations
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bot.bundles import publish_pair
+from bot.bundles import ledger_lock, publish_pair
 
 ARK = os.environ.get("ARK", "academic-research-kernel")
 CHECKERS = ["40-8-reply-check.py", "40-8-reply-strict.py", "lp-loop-check.py"]
@@ -99,6 +99,11 @@ def completed_record(db: Path, artifact: str, claim: str, decision: str, payload
 
 
 def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, provenance: dict) -> None:
+    with ledger_lock(ROOT / "bot" / "ledger.db"):
+        return _kernel_record(comment_path, sha, url, measurements, provenance)
+
+
+def _kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, provenance: dict) -> None:
     db = ROOT / "bot" / "ledger.db"
     (ROOT / "bot" / "receipts").mkdir(parents=True, exist_ok=True)
     short = sha[:12]

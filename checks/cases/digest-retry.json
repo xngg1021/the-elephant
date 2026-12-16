@@ -1,0 +1,8 @@
+{
+  "finding": "PERF-DIGEST-RETRY",
+  "source": "bot/record_digest.py",
+  "also": [
+    "bot/bundles.py",
+    "bot/gate_post.py"
+  ]
+}

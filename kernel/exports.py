@@ -1,5 +1,6 @@
 """Check a ledger worktree or rebuild an immutable edition with --build-edition."""
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -81,11 +82,33 @@ def source_tree(root, commit):
     return tree
 
 
+def pair_blobs(root, tree, entries):
+    """Read the ordered pairs in one process, checking each binary frame."""
+    paths = [key + suffix for key in entries for suffix in (ark.GRAPH, ark.DECISIONS)]
+    request = ''.join(tree[p] + '\n' for p in paths).encode('ascii')
+    stream = BytesIO(subprocess.check_output(['git', '-C', str(root), 'cat-file', '--batch'], input=request))
+    result = {}
+    for path in paths:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [tree[path].encode('ascii'), b'blob'] or not header[2].isdigit():
+            raise ValueError(f'unexpected historical blob: {path}')
+        size = int(header[2])
+        data = stream.read(size)
+        if len(data) != size or stream.read(1) != b'\n':
+            raise ValueError(f'truncated historical blob: {path}')
+        result[path] = data
+    if stream.read(1):
+        raise ValueError('extra historical blob data')
+    return result
+
+
 def audit_originals(root, commit):
     tree = source_tree(root, commit)
     count = failures = 0
-    for key in ark.pairs(tree):
-        raw, ledger = (git(root, 'cat-file', 'blob', tree[key + s]) for s in (ark.GRAPH, ark.DECISIONS))
+    entries = ark.pairs(tree)
+    blobs = pair_blobs(root, tree, entries)
+    for key in entries:
+        raw, ledger = blobs[key + ark.GRAPH], blobs[key + ark.DECISIONS]
         errors = ark.graph_errors(json.loads(raw)) + list(ark.ark_api().validate_decision_ledger_semantics(json.loads(ledger)))
         if errors:
             print(key, *errors, sep=': ')
@@ -100,9 +123,10 @@ def source_edition(root, build):
     tree = source_tree(root, SOURCE)
     records, files = [], {}
     entries = ark.pairs(tree)
+    blobs = pair_blobs(root, tree, entries)
     for key in entries:
         g, d = key + ark.GRAPH, key + ark.DECISIONS
-        raw, ledger = (git(root, 'cat-file', 'blob', tree[p]) for p in (g, d))
+        raw, ledger = blobs[g], blobs[d]
         if any((root / p).read_bytes() != data for p, data in ((g, raw), (d, ledger))):
             raise ValueError(f'historical observation changed: {key}')
         fixed, errors, changes = corrected(raw)

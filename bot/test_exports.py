@@ -33,7 +33,10 @@ def observed(tmp_path, monkeypatch):
     monkeypatch.setattr(record_digest, 'ROOT', root)
     monkeypatch.setattr(sys, 'argv', ['record_digest.py', str(source), str(out)])
     assert record_digest.main() == 0
-    card = json.loads((out / 'latest-card.json').read_bytes())['kernel']
+    first = (out / 'latest-card.json').read_bytes()
+    assert record_digest.main() == 0
+    assert (out / 'latest-card.json').read_bytes() == first
+    card = json.loads(first)['kernel']
     bundle = out / card['directory']
     graph, = bundle.glob('*-ceg.json')
     ledger, = bundle.glob('*-decisions.json')
@@ -44,7 +47,19 @@ def observed(tmp_path, monkeypatch):
 
 
 def test_real_exports_detect_post_digest_edits(observed):
+    from bot import record_digest
+
     graph, ledger = observed
+    latest = graph.parents[1] / 'latest-card.json'
+    source = Path(sys.argv[1])
+    old = source.read_bytes()
+    source.write_bytes(old + b' ')
+    assert record_digest.main() == 0
+    newer = latest.read_bytes()
+    assert json.loads(newer)['digest_sha256'] == hashlib.sha256(old + b' ').hexdigest()
+    source.write_bytes(old)
+    assert record_digest.main() == 0
+    assert latest.read_bytes() == newer
     original = graph.read_bytes()
     graph.write_bytes(original.replace(b'digest.json', b'other.json'))
     with pytest.raises(ValueError, match='graph_digest mismatch'):

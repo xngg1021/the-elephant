@@ -1,8 +1,20 @@
 """Bot publication adapter: seal validated ARK pairs and bind their cards."""
+from contextlib import closing, contextmanager
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 from kernel.ark import DECISIONS, GRAPH, bundle_name, pairs, validate_pair
+
+
+@contextmanager
+def ledger_lock(db):
+    """Hold one process-safe writer reservation across ARK subprocesses and exports."""
+    db.parent.mkdir(parents=True, exist_ok=True)
+    # Lock a separate database so the child CLI can still write the real ledger.
+    with closing(sqlite3.connect(db.with_suffix('.writer.db'), timeout=60)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        yield
 
 
 def publish_pair(run, directory, prefix):
