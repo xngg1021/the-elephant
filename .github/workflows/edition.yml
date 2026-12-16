@@ -18,11 +18,20 @@ jobs:
           python-version: '3.12'
       - name: Verify the published edition and rebuild in a disposable checkout
         shell: bash
+        env:
+          FORK: ${{ github.event.repository.fork }}
         run: |
           set -euo pipefail
           python -m pip install -q -r requirements.txt
           python -m pytest -q checks/test_edition.py
           git fetch --no-tags origin refs/heads/ops-state
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$FORK" == true && "$GITHUB_BASE_REF" == review/*/base ]]; then
+            archive=$(git rev-parse FETCH_HEAD)
+            git fetch --no-tags origin "refs/heads/${GITHUB_BASE_REF%/base}/ops-state"
+            git merge-base --is-ancestor "$archive" FETCH_HEAD
+            git diff --exit-code --no-renames --diff-filter=a "$archive" FETCH_HEAD
+          fi
+          echo "Checking ledger $(git rev-parse FETCH_HEAD)"
           python -m checks.delivery FETCH_HEAD "$RUNNER_TEMP"
           ledger="$RUNNER_TEMP/ledger"
           python render_site.py --ledger "$RUNNER_TEMP/ledger-tip" --out "$RUNNER_TEMP/site"
