@@ -1,0 +1,20 @@
+{
+  "tests": {
+    "proto.test_registry_cost": [
+      "test_durable_rows_chain_work",
+      "test_filtered_reads_do_not_parse_other_payloads",
+      "test_memory_sweep_work[chain]",
+      "test_memory_sweep_work[star]",
+      "test_policy_can_override_bulk_propagation[_revoked]",
+      "test_policy_can_override_bulk_propagation[revoked_with_snapshot]",
+      "test_registry_snapshots_and_revocation[memory]",
+      "test_registry_snapshots_and_revocation[sqlite]",
+      "test_rows_cycles_and_legacy_policy"
+    ]
+  },
+  "probes": [
+    "derived-snapshot",
+    "derived-sweep",
+    "registry-work"
+  ]
+}
