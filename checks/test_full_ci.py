@@ -17,10 +17,10 @@ def test_full_suite_on_each_supported_platform():
         ('ubuntu-24.04','x64','3.12'), ('ubuntu-24.04','x64','3.13'),
         ('ubuntu-24.04-arm','arm64','3.11'), ('windows-2025','x64','3.12'),
         ('macos-15','arm64','3.12'), ('windows-11-arm','arm64','3.14')}
-    step, = [s for s in full['steps'] if 'python -I checks/full_suite.py' in s.get('run','').splitlines()]
+    step, = [s for s in full['steps'] if 'python -I checks/full_suite.py --out native.xml' in s.get('run','').splitlines()]
     assert full['strategy']['fail-fast'] is False
     assert all('if' not in s and 'continue-on-error' not in s for s in (full, step))
-    assert jobs['test']['needs'] == 'full' and 'always()' in jobs['test']['if']
+    assert set(jobs['test']['needs']) == {'full', 'core315'} and 'always()' in jobs['test']['if']
     assert 'needs.full.result' in str(jobs['test']['steps'])
 
 

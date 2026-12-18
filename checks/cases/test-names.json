@@ -1,0 +1,8 @@
+{
+  "finding": "test-names",
+  "source": "kernel/merge_receipt.py",
+  "also": [
+    "checks/full_suite.py",
+    "checks/suites/ci.json"
+  ]
+}
