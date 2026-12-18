@@ -111,7 +111,7 @@ def classify(repo, base, merged):
     accounted.update(p for p in paths if p.endswith('.md'))
     # Tracked pytest modules are exercised on all native runners. A new test
     # never exempts its corresponding implementation from a four-stage probe.
-    tests = {p for p in paths if Path(p).match('test_*.py') and
+    tests = {p for p in paths if (Path(p).match('test_*.py') or Path(p).match('*_test.py')) and
              git(repo, 'ls-tree', merged, '--', p)}
     accounted.update(tests)
     if previous.keys() - current.keys():

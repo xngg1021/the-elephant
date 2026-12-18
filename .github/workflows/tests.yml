@@ -13,14 +13,25 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         include:
+          - {os: ubuntu-24.04, arch: x64, py: '3.11'}
           - {os: ubuntu-24.04, arch: x64, py: '3.12'}
-          - {os: windows-2025, arch: x64, py: '3.12'}
-          - {os: macos-15, arch: arm64, py: '3.12'}
-          - {os: ubuntu-24.04-arm, arch: arm64, py: '3.11'}
-          - {os: windows-11-arm, arch: arm64, py: '3.14'}
           - {os: ubuntu-24.04, arch: x64, py: '3.13'}
+          - {os: ubuntu-24.04, arch: x64, py: '3.14'}
+          - {os: ubuntu-24.04-arm, arch: arm64, py: '3.11'}
+          - {os: ubuntu-24.04-arm, arch: arm64, py: '3.12'}
+          - {os: ubuntu-24.04-arm, arch: arm64, py: '3.13'}
+          - {os: ubuntu-24.04-arm, arch: arm64, py: '3.14'}
+          - {os: windows-2025, arch: x64, py: '3.12'}
+          - {os: windows-2025, arch: x64, py: '3.13'}
+          - {os: windows-2025, arch: x64, py: '3.14'}
+          - {os: macos-15, arch: arm64, py: '3.12'}
+          - {os: macos-15, arch: arm64, py: '3.13'}
+          - {os: macos-15, arch: arm64, py: '3.14'}
+          - {os: windows-11-arm, arch: arm64, py: '3.13'}
+          - {os: windows-11-arm, arch: arm64, py: '3.14'}
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -49,15 +60,64 @@ jobs:
           python-version: ${{ matrix.py }}
           architecture: ${{ matrix.arch }}
       - name: Full suite, including the pinned host
+        env:
+          ELEPHANT_SUITE_TARGET: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.py }}
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install -q -r requirements.txt --only-binary=:all:
           python -m pip check
-          python -I checks/full_suite.py
+          python -I checks/full_suite.py --out native.xml
+          python -I checks/native_matrix.py --record native.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: suite-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.py }}
+          path: suite.json
+          retention-days: 5
+          if-no-files-found: error
+          overwrite: true
+  core315:
+    name: core only / ${{ matrix.os }} / 3.15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: x64}
+          - {os: windows-11-arm, arch: arm64}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.15'
+          architecture: ${{ matrix.arch }}
+          allow-prereleases: true
+      - run: |
+          python -m pip install --only-binary=:all: 'pytest>=9'
+      - run: python -m pip check
+      - shell: bash
+        run: |
+          set -euo pipefail
+          paths=(proto)
+          if [[ -f checks/test_local_cli.py ]]; then paths+=(checks/test_local_cli.py); fi
+          python -m pytest -q -p no:cacheprovider "${paths[@]}"
   test:
     if: always()
-    needs: full
+    needs: [full, core315]
     runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.full.result }}" = success
+      - run: |
+          set -euo pipefail
+          test "${{ needs.full.result }}" = success
+          test "${{ needs.core315.result }}" = success
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: suite-*
+          path: ${{ runner.temp }}/suite-results
+      - run: python3 -I checks/native_matrix.py --verify-matrix "$RUNNER_TEMP/suite-results"

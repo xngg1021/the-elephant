@@ -1,0 +1,9 @@
+{
+  "finding": "suite-totals",
+  "source": "checks/native_matrix.py",
+  "also": [
+    ".github/workflows/tests.yml",
+    "checks/full_suite.py",
+    "checks/suites/ci.json"
+  ]
+}
