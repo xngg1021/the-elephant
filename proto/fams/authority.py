@@ -26,6 +26,9 @@ class Tombstones:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS derived "
                        "(ref TEXT PRIMARY KEY, parent TEXT NOT NULL, payload TEXT NOT NULL, swept INTEGER NOT NULL)")
+            # A swept source may have no derived row. Keep this state in the
+            # same transaction as its descendants, separate from attributed events.
+            db.execute("CREATE TABLE IF NOT EXISTS swept_sources (ref TEXT PRIMARY KEY NOT NULL)")
             yield db
             db.commit()
         finally:
@@ -60,13 +63,24 @@ class Tombstones:
         """All (ref, swept) pairs reachable from ``ref`` through this store's derived table."""
         return db.execute(
             "WITH RECURSIVE ancestors(ref) AS (SELECT ? UNION SELECT d.parent FROM derived d "
-            "JOIN ancestors a ON d.ref=a.ref) SELECT a.ref, COALESCE(d.swept, 0) FROM ancestors a "
-            "LEFT JOIN derived d ON d.ref=a.ref", (ref,)
+            "JOIN ancestors a ON d.ref=a.ref) "
+            "SELECT a.ref, COALESCE(d.swept, 0) OR s.ref IS NOT NULL FROM ancestors a "
+            "LEFT JOIN derived d ON d.ref=a.ref LEFT JOIN swept_sources s ON s.ref=a.ref", (ref,)
         ).fetchall()
 
     def revoked_in(self, db, ref):
+        return self._revoked(db, ref, None)
+
+    def revoked_with_snapshot(self, db, ref, tombs):
+        # Existing overrides own their own policy and may not accept a snapshot.
+        if type(self).revoked_in is not Tombstones.revoked_in:
+            return self.revoked_in(db, ref)
+        return self._revoked(db, ref, tombs)
+
+    def _revoked(self, db, ref, tombs):
         ancestors = self.ancestors_in(db, ref)
-        tombs = {row["ref"] for row in self.rows()}
+        if tombs is None:
+            tombs = {row["ref"] for row in self.rows()}
         return any(swept or name in tombs for name, swept in ancestors)
 
     def is_revoked(self, ref: str) -> bool:

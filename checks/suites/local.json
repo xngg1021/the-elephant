@@ -1,0 +1,11 @@
+{
+  "tests": {
+    "checks.test_local_cli": [
+      "test_local_doctor",
+      "test_offline_lifecycle"
+    ]
+  },
+  "probes": [
+    "local-start"
+  ]
+}

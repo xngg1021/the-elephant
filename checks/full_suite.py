@@ -90,6 +90,21 @@ def main():
     if 'checks/cases.json' in tracked:
         # Each checked-in component contributes both a deny and allow probe.
         expected['bot.test_kernel_probes'] += 2 * sum(p.startswith('checks/cases/') and p.endswith('.json') for p in tracked)
+    # A feature owns its extra tests. Never edit a sibling's inventory or
+    # replace the expected count for an existing module.
+    additions = set()
+    for name in sorted(p for p in tracked if Path(p).match('checks/suites/*.json')):
+        block = json.loads(Path(name).read_bytes())
+        for module, names in block['tests'].items():
+            if module in expected or not names or len(set(names)) != len(names):
+                raise ValueError(f'invalid test module in {name}: {module}')
+            expected[module] = len(names)
+            additions.update((module, test) for test in names)
+        for case in block['probes']:
+            if f'checks/cases/{case}.json' not in tracked:
+                raise ValueError(f'missing probe in {name}: {case}')
+            for mode in ('allow', 'deny'):
+                additions.add(('bot.test_kernel_probes', f'test_probe_{mode}_mode[{case}]'))
     if set(expected) != modules:
         raise ValueError(f'undeclared or missing module: {set(expected) ^ modules}')
     with tempfile.TemporaryDirectory() as td:
@@ -102,6 +117,8 @@ def main():
         subprocess.run([sys.executable,'-m','pytest','--strict-markers','--strict-config','-p','no:cacheprovider',
                         '-q','--tb=short','--junitxml='+str(report),*paths], env=env, check=True)
         ids = check(ET.parse(report).findall('.//testcase'),dict(expected))
+        if not additions.issubset(ids):
+            raise ValueError('missing component test identities')
         if args.expected is not None and len(ids) != args.expected:
             raise ValueError(f'unexpected number of tests: {len(ids)} != {args.expected}')
         subprocess.run(pins, env=env, check=True)

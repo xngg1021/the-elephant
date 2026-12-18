@@ -1,0 +1,11 @@
+{
+  "finding": "local-start",
+  "source": "proto/elephant_local.py",
+  "also": [
+    "checks/build_local.py",
+    "checks/unpacked.cjs",
+    ".github/workflows/local.yml",
+    "checks/full_suite.py",
+    "checks/suites/local.json"
+  ]
+}

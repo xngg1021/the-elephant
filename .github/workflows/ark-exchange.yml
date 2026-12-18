@@ -1,0 +1,38 @@
+name: ark-exchange
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exchange:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+      - run: python -m pip check
+      - name: ARK cross-version exchange
+        shell: bash
+        run: |
+          set -euo pipefail
+          peer="$RUNNER_TEMP/ark32"
+          python -m venv "$peer"
+          "$peer/bin/python" -m pip install -q --only-binary=:all: academic-research-kernel==3.2.0 pytest pyyaml ruamel.yaml markdown bleach
+          "$peer/bin/python" -m pip check
+          probe=checks/test_ark_interop.py
+          python -IB "$probe" write 3.1.0 "$RUNNER_TEMP/ark31.json"
+          "$peer/bin/python" -IB "$probe" write 3.2.0 "$RUNNER_TEMP/ark32.json"
+          python -IB "$probe" read 3.1.0 "$RUNNER_TEMP/ark32.json"
+          "$peer/bin/python" -IB "$probe" read 3.2.0 "$RUNNER_TEMP/ark31.json"
+          export PATH="$peer/bin:$PATH"
+          export ARK="$peer/bin/academic-research-kernel"
+          "$peer/bin/python" -m pytest -q checks/test_ark_interop.py bot/test_ark.py bot/test_exports.py bot/test_bot_gate.py::test_publisher_ledger_ids_include_repository_and_reject_legacy_collision

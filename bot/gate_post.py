@@ -29,7 +29,7 @@ import operations
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bot.bundles import publish_pair
+from bot.bundles import decision_claim_type, publish_pair
 
 ARK = os.environ.get("ARK", "academic-research-kernel")
 CHECKERS = ["40-8-reply-check.py", "40-8-reply-strict.py", "lp-loop-check.py"]
@@ -99,6 +99,7 @@ def completed_record(db: Path, artifact: str, claim: str, decision: str, payload
 
 
 def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, provenance: dict) -> None:
+    claim_type = decision_claim_type(ARK)
     db = ROOT / "bot" / "ledger.db"
     (ROOT / "bot" / "receipts").mkdir(parents=True, exist_ok=True)
     short = sha[:12]
@@ -119,8 +120,8 @@ def kernel_record(comment_path: Path, sha: str, url: str, measurements: dict, pr
                               text=True, timeout=180).stdout
     if not completed_record(db, artifact, claim, decision, payload, url):
         run("--action", "register-artifact", "--artifact-id", artifact, "--artifact-kind", "computation_artifact",
-            "--locator", url, "--payload-json", json.dumps(payload))
-        run("--action", "add-claim", "--claim-id", claim, "--claim-type", "decision",
+            "--payload-json", json.dumps(payload))
+        run("--action", "add-claim", "--claim-id", claim, "--claim-type", claim_type,
             "--locator", url, "--stance", "supports", "--text", f"Comment {short} measured and recorded before posting.",
             "--artifact-id", artifact)
         run("--action", "record-decision", "--decision-id", decision,
