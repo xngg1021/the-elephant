@@ -1,0 +1,8 @@
+{
+  "finding": "paging-work",
+  "source": "proto/fams/retrieval.py",
+  "also": [
+    "checks/full_suite.py",
+    "checks/suites/paging.json"
+  ]
+}
