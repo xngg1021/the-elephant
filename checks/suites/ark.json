@@ -1,0 +1,12 @@
+{
+  "tests": {
+    "checks.test_ark_interop": [
+      "test_interop_job",
+      "test_local_exchange",
+      "test_version_boundaries"
+    ]
+  },
+  "probes": [
+    "ark-exchange"
+  ]
+}

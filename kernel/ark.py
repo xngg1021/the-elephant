@@ -1,5 +1,4 @@
 """Pure ARK byte checks. No knowledge of the watcher, its paths or the site."""
-from functools import cache
 import hashlib
 from importlib.metadata import version
 import json
@@ -9,10 +8,15 @@ GRAPH, DECISIONS = '-ceg.json', '-decisions.json'
 CORE = ('protocol', 'claims', 'evidence_anchors', 'support_edges', 'claim_relations', 'uncertainties')
 
 
-@cache
+def ark_version():
+    installed = version('academic-research-kernel')
+    if installed not in ('3.1.0', '3.2.0'):
+        raise ValueError(f'unsupported academic-research-kernel {installed!r}; expected 3.1.0 or 3.2.0')
+    return installed
+
+
 def ark_api():
-    if version('academic-research-kernel') != '3.1.0':
-        raise ValueError('validation requires academic-research-kernel==3.1.0')
+    ark_version()
     from academic_research_kernel import state_db
     return state_db
 

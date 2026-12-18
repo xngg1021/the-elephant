@@ -1,0 +1,16 @@
+{
+  "tests": {
+    "checks.test_suite_identity": [
+      "test_delivery_jobs",
+      "test_match_reviewed_digest",
+      "test_matrix_contract",
+      "test_require_all_matching_reports",
+      "test_unanimously_wrong_reports"
+    ]
+  },
+  "probes": [
+    "suite-identity",
+    "suite-totals",
+    "test-names"
+  ]
+}

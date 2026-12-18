@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 sys.path.insert(0, str(ROOT))
-from bot.bundles import publish_pair
+from bot.bundles import decision_claim_type, publish_pair
 
 
 def main() -> int:
@@ -33,6 +33,7 @@ def main() -> int:
     digest_relative = digest_path.relative_to(ROOT).as_posix()
     db = ROOT / "bot" / "ledger.db"
     ark = os.environ.get("ARK", "academic-research-kernel")
+    claim_type = decision_claim_type(ark)
 
     def run(*args: str) -> str:
         out = subprocess.run([ark, "ledger", "--db", str(db), *args], capture_output=True, text=True, timeout=180)
@@ -41,7 +42,7 @@ def main() -> int:
         return out.stdout
 
     run("--action", "register-artifact", "--artifact-id", f"digest-{short}",
-        "--artifact-kind", "computation_artifact", "--locator", digest_relative,
+        "--artifact-kind", "computation_artifact",
         "--payload-json", json.dumps({
             "expression": "sha256 of the backlog watch digest",
             "result": sha,
@@ -49,7 +50,7 @@ def main() -> int:
             "backend": "sha256sum",
             "inputs": {"changes": len(digest.get("changes", [])), "items": digest.get("item_count", 0)},
         }))
-    run("--action", "add-claim", "--claim-id", f"D{short}", "--claim-type", "decision",
+    run("--action", "add-claim", "--claim-id", f"D{short}", "--claim-type", claim_type,
         "--locator", digest_relative, "--stance", "supports",
         "--text", f"Backlog digest {short} requires human review before any upstream action.",
         "--artifact-id", f"digest-{short}")

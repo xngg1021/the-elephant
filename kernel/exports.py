@@ -17,8 +17,14 @@ EDITION_HASH = '2d7ca4fe72d88148de7e584a41ea1c064993fd51ad683e2f7ae58bfd12491e4e
 CORE = ('protocol', 'claims', 'evidence_anchors', 'support_edges', 'claim_relations', 'uncertainties')
 
 
+def require_historical_ark():
+    if ark.ark_version() != '3.1.0':
+        raise ValueError('historical edition requires academic-research-kernel==3.1.0')
+
+
 def corrected(raw):
     """Only repair observed anchor paths; prove the known redaction explains the digest."""
+    require_historical_ark()
     db = ark.ark_api()
     doc = json.loads(raw)
     errors = ark.graph_errors(doc)
@@ -82,6 +88,7 @@ def source_tree(root, commit):
 
 
 def audit_originals(root, commit):
+    require_historical_ark()
     tree = source_tree(root, commit)
     count = failures = 0
     for key in ark.pairs(tree):

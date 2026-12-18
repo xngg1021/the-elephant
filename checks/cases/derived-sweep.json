@@ -1,0 +1,5 @@
+{
+  "finding": "derived-sweep",
+  "source": "proto/fams/derived.py",
+  "also": ["proto/fams/authority.py"]
+}

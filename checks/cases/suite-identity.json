@@ -1,0 +1,9 @@
+{
+  "finding": "suite-identity",
+  "source": "checks/full_suite.py",
+  "also": [
+    ".github/workflows/tests.yml",
+    "checks/native_matrix.py",
+    "checks/suites/ci.json"
+  ]
+}

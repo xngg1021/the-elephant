@@ -1,0 +1,12 @@
+{
+  "tests": {
+    "proto.test_paging_cost": [
+      "test_paginate_one_snapshot",
+      "test_read_budget_bounded_requests",
+      "test_read_budget_peak_heap"
+    ]
+  },
+  "probes": [
+    "paging-work"
+  ]
+}

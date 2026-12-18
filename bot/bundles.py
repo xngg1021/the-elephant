@@ -1,8 +1,19 @@
 """Bot publication adapter: seal validated ARK pairs and bind their cards."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
-from kernel.ark import DECISIONS, GRAPH, bundle_name, pairs, validate_pair
+from kernel.ark import DECISIONS, GRAPH, ark_version, bundle_name, pairs, validate_pair
+
+
+def decision_claim_type(cli):
+    """Match the writer to the byte validator before the first ledger action."""
+    installed = ark_version()
+    writer = subprocess.check_output([cli, '--version'], text=True, timeout=30).strip()
+    if writer != installed:
+        raise ValueError(f'ARK CLI {writer!r} does not match installed academic-research-kernel {installed!r}')
+    # 3.1 retained 'decision' in metadata but exported it as a generic claim.
+    return 'decision' if installed == '3.1.0' else 'generic_claim'
 
 
 def publish_pair(run, directory, prefix):
