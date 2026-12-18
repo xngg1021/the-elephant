@@ -7,8 +7,9 @@ deletion: reads still return the rows, they just carry ``revoked=True``.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import json
-from .authority import RevokedWrite
+from .authority import RevokedWrite, Tombstones
 
 KINDS = frozenset({"summary", "embedding", "profile"})
 
@@ -33,18 +34,23 @@ class DerivedRegistry:
                 if self.authority.revoked_in(db, source_ref):
                     raise RevokedWrite(f"source {source_ref!r} is revoked")
                 db.execute("INSERT INTO derived VALUES (?,?,?,0)", (ref, source_ref, json.dumps(row)))
-            return row
+                # A failed copy must roll back the insert too.
+                return deepcopy(row)
         if any(r["ref"] == ref for r in self._rows):
             raise ValueError(f"derived ref {ref!r} is already registered")
         if source_ref in self._revoked or any(r["ref"] == source_ref and r["revoked"] for r in self._rows):
             raise RevokedWrite(f"source {source_ref!r} is revoked")
         row = {"ref": ref, "kind": kind, "source_ref": source_ref, "revoked": False}
-        row.update(metadata)
+        row.update(deepcopy(metadata))
+        result = deepcopy(row)
         self._rows.append(row)
-        return dict(row)
+        return result
 
     def sweep(self, source_ref):
-        """Flag every derived row for ``source_ref`` revoked, transitively; return the count.
+        """Retire the source and its descendants; count reachable derived rows.
+
+        Direct sweeps do not create attributed tombstones. Use revoke_with()
+        to record a reason and origin.
 
         A derived artifact can itself be a source for further artifacts, so the
         sweep walks the whole downstream closure (BFS over ``source_ref``
@@ -53,6 +59,7 @@ class DerivedRegistry:
         """
         if self.authority is not None:
             with self.authority.transaction() as db:
+                db.execute("INSERT INTO swept_sources VALUES (?) ON CONFLICT(ref) DO NOTHING", (source_ref,))
                 descendants = db.execute(
                     "WITH RECURSIVE ds(ref) AS (SELECT ref FROM derived WHERE parent=? UNION "
                     "SELECT d.ref FROM derived d JOIN ds ON d.parent=ds.ref) SELECT ref FROM ds",
@@ -61,17 +68,23 @@ class DerivedRegistry:
                 db.executemany("UPDATE derived SET swept=1 WHERE ref=?", descendants)
                 return len(descendants)
         self._revoked.add(source_ref)
-        seen = set()
-        queue = [source_ref]
-        while queue:
-            current = queue.pop(0)
-            for r in self._rows:
-                if r["source_ref"] == current and r["ref"] not in seen:
-                    seen.add(r["ref"])
-                    self._revoked.add(r["ref"])
-                    r["revoked"] = True
-                    queue.append(r["ref"])
-        return len(seen)
+        children = {}
+        for row in self._rows:
+            children.setdefault(row["source_ref"], []).append(row)
+
+        count = 0
+        frontier = [source_ref]
+        while frontier:
+            next_frontier = []
+            for parent in frontier:
+                # Consume each bucket once, even if a cycle revisits the source.
+                for row in children.pop(parent, ()):
+                    row["revoked"] = True
+                    self._revoked.add(row["ref"])
+                    next_frontier.append(row["ref"])
+                    count += 1
+            frontier = next_frontier
+        return count
 
     def revoke_with(self, tombstones, source_ref, reason, origin):
         """Tombstone the authoritative source and cascade-revoke its downstream closure.
@@ -93,9 +106,10 @@ class DerivedRegistry:
                         )
             migrated_swept = {row["ref"] for row in self._rows if row["revoked"] or row["ref"] in self._revoked}
             prior_revoked = sorted(ref for ref in self._revoked if ref not in migrated_swept and ref != source_ref)
-            for ref in prior_revoked:
-                tombstones.revoke(ref, reason, origin)
             with tombstones.transaction() as db:
+                # Migrating a previous sweep must not borrow this request's attribution.
+                db.executemany("INSERT INTO swept_sources VALUES (?) ON CONFLICT(ref) DO NOTHING",
+                               ((ref,) for ref in prior_revoked))
                 for row in self._rows:
                     # Re-check inside the migration transaction: a conflicting durable
                     # registration inserted after the pre-check must still fail closed.
@@ -142,13 +156,60 @@ class DerivedRegistry:
             return any(r["revoked"] for r in matches)
         return False
 
+    @staticmethod
+    def _all_rows_in(authority, db):
+        rows = db.execute("SELECT ref,parent,swept OR 0,payload FROM derived ORDER BY rowid").fetchall()
+        if not rows:
+            return []
+        revoked = {r["ref"] for r in authority.rows()}
+        revoked.update(ref for ref, in db.execute("SELECT ref FROM swept_sources"))
+        children = {}
+        for ref, parent, swept, _ in rows:
+            # The original SQL ancestry join never matches a NULL ref.
+            if ref is not None:
+                children.setdefault(parent, []).append(ref)
+                if swept:
+                    revoked.add(ref)
+
+        # Propagate from all seeds together. A ref enters the stack at most
+        # once, even in a cycle or when several seeds share descendants.
+        pending = list(revoked)
+        while pending:
+            for child in children.get(pending.pop(), ()):
+                if child not in revoked:
+                    revoked.add(child)
+                    pending.append(child)
+        return [dict(json.loads(payload), revoked=ref in revoked) for ref, _, _, payload in rows]
+
+    @staticmethod
+    def _durable_rows(authority, where="", parameters=()):
+        with authority.transaction() as db:
+            # Only the stock ancestry policy is equivalent to bulk propagation.
+            # An override may grant or deny a row independently of its parent.
+            if not where and all(getattr(getattr(authority, name, None), "__func__", None)
+                                 is getattr(Tombstones, name) for name in
+                                 ("revoked_with_snapshot", "revoked_in", "_revoked", "ancestors_in")):
+                return DerivedRegistry._all_rows_in(authority, db)
+            rows = db.execute("SELECT ref,payload FROM derived " + where + " ORDER BY rowid", parameters)
+            result = []
+            tombs = None
+            for ref, payload in rows:
+                if tombs is None:
+                    tombs = {r["ref"] for r in authority.rows()}
+                result.append(dict(json.loads(payload), revoked=authority.revoked_with_snapshot(db, ref, tombs)))
+            return result
+
     def rows(self):
         """All registered rows (with their ``revoked`` flags); reads survive sweep."""
         if self.authority is not None:
-            with self.authority.transaction() as db:
-                return [dict(json.loads(payload), revoked=self.authority.revoked_in(db, ref))
-                        for ref, payload in db.execute("SELECT ref,payload FROM derived ORDER BY rowid")]
-        return [dict(r, revoked=bool(r["revoked"] or r["ref"] in self._revoked)) for r in self._rows]
+            return self._durable_rows(self.authority)
+        return [deepcopy(dict(r, revoked=bool(r["revoked"] or r["ref"] in self._revoked)))
+                for r in self._rows]
 
     def rows_for(self, source_ref):
-        return [dict(r) for r in self.rows() if r["source_ref"] == source_ref]
+        # SQLite TEXT affinity alone cannot distinguish 7 from "7".
+        if self.authority is not None and isinstance(source_ref, str):
+            rows = self._durable_rows(self.authority, "WHERE parent=?", (source_ref,))
+        else:
+            rows = self.rows()
+        return [r for r in rows if r["source_ref"] == source_ref]

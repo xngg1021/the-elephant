@@ -1,0 +1,8 @@
+{
+  "finding": "registry-work",
+  "source": "proto/fams/derived.py",
+  "also": [
+    "checks/full_suite.py",
+    "checks/suites/registry.json"
+  ]
+}
