@@ -1,0 +1,15 @@
+{
+  "tests": {
+    "experiments.cross_trade_lab.test_cross_trade": [
+      "test_boundary_controls",
+      "test_handoff_controls",
+      "test_frozen_files",
+      "test_authority_controls"
+    ]
+  },
+  "probes": [
+    "cross-trade",
+    "cross-trade-recovery",
+    "cross-trade-sources"
+  ]
+}

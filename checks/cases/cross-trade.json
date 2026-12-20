@@ -1,0 +1,19 @@
+{
+  "finding": "cross-trade",
+  "source": "experiments/cross_trade_lab/boundary.py",
+  "also": [
+    "experiments/cross_trade_lab/fair.py",
+    "experiments/cross_trade_lab/fair_checks.py",
+    "experiments/cross_trade_lab/reference.py",
+    "experiments/cross_trade_lab/boundary_checks.py",
+    "experiments/cross_trade_lab/lab.lock",
+    "experiments/cross_trade_lab/native.lock",
+    "experiments/cross_trade_lab/routing.py",
+    "experiments/cross_trade_lab/transfer_checks.py",
+    "experiments/cross_trade_lab/scale.py",
+    "experiments/cross_trade_lab/scale_checks.py",
+    "experiments/cross_trade_lab/run.py",
+    "experiments/cross_trade_lab/freeze.sha256",
+    "checks/suites/cross_trade.json"
+  ]
+}

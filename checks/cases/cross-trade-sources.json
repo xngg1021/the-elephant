@@ -1,0 +1,21 @@
+{
+  "finding": "cross-trade-sources",
+  "source": "experiments/cross_trade_lab/symmetry.py",
+  "also": [
+    "experiments/cross_trade_lab/symmetry_checks.py",
+    "experiments/cross_trade_lab/expo.py",
+    "experiments/cross_trade_lab/expo_checks.py",
+    "experiments/cross_trade_lab/policy.py",
+    "experiments/cross_trade_lab/policy_checks.py",
+    "experiments/cross_trade_lab/dispatch.rego",
+    "experiments/cross_trade_lab/warehouse.py",
+    "experiments/cross_trade_lab/warehouse_checks.py",
+    "experiments/cross_trade_lab/building.py",
+    "experiments/cross_trade_lab/building_checks.py",
+    "experiments/cross_trade_lab/batch.py",
+    "experiments/cross_trade_lab/batch_checks.py",
+    "experiments/cross_trade_lab/full.py",
+    "experiments/cross_trade_lab/expanded.lock",
+    "checks/suites/cross_trade.json"
+  ]
+}

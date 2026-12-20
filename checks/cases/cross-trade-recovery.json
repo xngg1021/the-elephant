@@ -1,0 +1,15 @@
+{
+  "finding": "cross-trade-recovery",
+  "source": "experiments/cross_trade_lab/flow.py",
+  "also": [
+    "experiments/cross_trade_lab/flow_checks.py",
+    "experiments/cross_trade_lab/scenarios.py",
+    "experiments/cross_trade_lab/scenario_checks.py",
+    "experiments/cross_trade_lab/edition.py",
+    "experiments/cross_trade_lab/edition_checks.py",
+    "experiments/cross_trade_lab/sidecar.py",
+    "experiments/cross_trade_lab/side_checks.py",
+    "experiments/cross_trade_lab/sidecar.lock",
+    "checks/suites/cross_trade.json"
+  ]
+}
