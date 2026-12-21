@@ -1,0 +1,16 @@
+{
+  "tests": {
+    "experiments.cross_trade_lab.blind.test_blind": [
+      "test_separate_parsers",
+      "test_schema_and_seal",
+      "test_overlap_count",
+      "test_inventory_denominators",
+      "test_withdrawal_arms",
+      "test_review_is_external",
+      "test_independent_minimum"
+    ]
+  },
+  "probes": [
+    "blind-evidence"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "finding": "blind-evidence",
+  "source": "experiments/cross_trade_lab/blind/intervention.py",
+  "also": [
+    "checks/suites/blind_evidence.json",
+    "experiments/cross_trade_lab/blind/inventory.py",
+    "experiments/cross_trade_lab/blind/joint.py",
+    "experiments/cross_trade_lab/blind/panel.py",
+    "experiments/cross_trade_lab/blind/receiver.py",
+    "experiments/cross_trade_lab/blind/recheck.py",
+    "experiments/cross_trade_lab/blind/score.py",
+    "experiments/cross_trade_lab/blind/sender.py"
+  ]
+}
