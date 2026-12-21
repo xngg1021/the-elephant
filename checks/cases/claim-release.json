@@ -1,0 +1,13 @@
+{
+  "finding": "claim-release",
+  "source": "experiments/cross_trade_lab/claim_release.py",
+  "also": [
+    "experiments/cross_trade_lab/claim_catalog.py",
+    "experiments/cross_trade_lab/claim_inputs.py",
+    "experiments/cross_trade_lab/claim_ledger.py",
+    "experiments/cross_trade_lab/claim_logic.py",
+    "experiments/cross_trade_lab/claim_readings.py",
+    "experiments/cross_trade_lab/claims.py",
+    "checks/suites/claim_release.json"
+  ]
+}

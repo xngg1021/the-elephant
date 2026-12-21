@@ -1,0 +1,11 @@
+{
+  "tests": {
+    "experiments.cross_trade_lab.test_claims": [
+      "test_binding",
+      "test_withdrawal_and_retry",
+      "test_denominators",
+      "test_pins_and_inventory"
+    ]
+  },
+  "probes": ["claim-release"]
+}

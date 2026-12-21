@@ -4,6 +4,12 @@ A fork-only experiment on review snapshot `a06f8361812c6881986ca04a00884d9d73b4b
 No production modules, native dependencies, package entry points or workflows change.
 Read [the protocol](PROTOCOL.md), [observations](RESULTS.md) and [tool register](SOURCES.md).
 
+## Public claim replay
+
+The [four-case replay](CLAIMS.md) checks pinned evidence, premise changes and
+withdrawals across an independently reviewed handoff. It uses only the optional
+sidecar environment and leaves the repository license unchanged.
+
 ## Full integration
 
 Use [the expanded runbook](INTEGRATION.md) to run all original trades plus

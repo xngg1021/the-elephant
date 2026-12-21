@@ -71,7 +71,7 @@ A third adapter rerouted cost 2 to 5 and stopped when disconnected.
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 10 | 0.0740 | 1.3055 | 1.3795 | 172596 | 0.0018 | 0/5 | 0/5 | 0/5 |
 | 100 | 0.5356 | 4.7686 | 5.3042 | 176080 | 0.0160 | 0/51 | 0/49 | 0/49 |
-| 1000 | 5.7509 | 25.4822 | 31.2331 | 183980 | 0.1283 | 0/441 | 0/559 | 0/559 |
+| 1000 | 5.7509 | 25.4822 | 31.2331 | 183980 | 0.1283 | 0/559 | 0/441 | 0/441 |
 
 CPython 3.12.16, Linux x86-64, GEOS 3.13.1. Prefixes overlap. Each size was
 freshly solved, one order at a time. No recovery faults in these batches.
